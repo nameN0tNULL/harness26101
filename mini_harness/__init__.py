@@ -1,0 +1,1 @@
+"""Mini Harness teaching package."""
