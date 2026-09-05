@@ -5,7 +5,6 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
-import android.view.View;
 import android.view.WindowManager;
 import android.widget.Toast;
 
@@ -26,7 +25,6 @@ public final class MainActivity extends Activity implements JumpBeatView.Control
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        hideSystemUi();
 
         sensitivity = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getInt(KEY_SENSITIVITY, 3);
@@ -41,22 +39,6 @@ public final class MainActivity extends Activity implements JumpBeatView.Control
         if (BuildConfig.DEBUG && getIntent().getBooleanExtra("e2e_jump", false)) {
             jumpView.registerJump();
         }
-    }
-
-    private void hideSystemUi() {
-        getWindow().getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                        | View.SYSTEM_UI_FLAG_FULLSCREEN
-                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        hideSystemUi();
     }
 
     @Override
