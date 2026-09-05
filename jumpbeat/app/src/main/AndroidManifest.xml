@@ -8,7 +8,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="JumpBeat"
+        android:label="跃动跳绳"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
