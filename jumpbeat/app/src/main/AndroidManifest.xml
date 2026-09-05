@@ -8,7 +8,8 @@
 
     <application
         android:allowBackup="false"
-        android:label="跃动跳绳"
+        android:icon="@drawable/ic_xiangxiang_launcher"
+        android:label="香香跳绳"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
