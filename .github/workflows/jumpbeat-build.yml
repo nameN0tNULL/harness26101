@@ -1,0 +1,58 @@
+name: JumpBeat Android CI
+
+on:
+  push:
+    branches:
+      - jumpbeat-mate8-poc
+  workflow_dispatch:
+
+jobs:
+  build-and-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Unit tests and APK build
+        working-directory: jumpbeat
+        run: gradle testDebugUnitTest assembleDebug --stacktrace
+
+      - name: Android emulator E2E
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 23
+          target: default
+          arch: x86
+          profile: Nexus 5
+          disable-animations: true
+          script: |
+            adb install -r jumpbeat/app/build/outputs/apk/debug/app-debug.apk
+            adb shell am force-stop com.jumpbeat.mate8
+            adb shell am start -W -n com.jumpbeat.mate8/.MainActivity --ez e2e_jump true
+            sleep 2
+            adb shell uiautomator dump /sdcard/window.xml
+            adb shell cat /sdcard/window.xml | grep -q "计数 1 次"
+            adb shell screencap -p /sdcard/jumpbeat-e2e.png
+            adb pull /sdcard/jumpbeat-e2e.png jumpbeat-e2e.png
+
+      - name: Upload test APK and screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: jumpbeat-mate8-debug
+          path: |
+            jumpbeat/app/build/outputs/apk/debug/app-debug.apk
+            jumpbeat-e2e.png
+          if-no-files-found: error
+          retention-days: 14
