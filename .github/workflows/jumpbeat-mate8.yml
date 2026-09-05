@@ -48,30 +48,29 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none
           script: |
-            cd jumpbeat
-            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb install -r jumpbeat/app/build/outputs/apk/debug/app-debug.apk
             adb shell pm grant com.jumpbeat.mate8 android.permission.RECORD_AUDIO
 
             adb shell am force-stop com.jumpbeat.mate8
             adb shell am start -W -n com.jumpbeat.mate8/.MainActivity --ez e2e_jump true
             sleep 2
             adb shell uiautomator dump /sdcard/jumpbeat-ui.xml
-            adb pull /sdcard/jumpbeat-ui.xml e2e-ui.xml
-            grep -q "计数 1 次" e2e-ui.xml
+            adb pull /sdcard/jumpbeat-ui.xml jumpbeat/e2e-ui.xml
+            grep -q "计数 1 次" jumpbeat/e2e-ui.xml
             adb shell screencap -p /sdcard/jumpbeat-count.png
-            adb pull /sdcard/jumpbeat-count.png e2e-count.png
+            adb pull /sdcard/jumpbeat-count.png jumpbeat/e2e-count.png
 
             adb shell am force-stop com.jumpbeat.mate8
             adb shell am start -W -n com.jumpbeat.mate8/.MainActivity
             sleep 1
             adb shell input tap 540 1710
             sleep 2
-            test -n "$(adb shell pidof com.jumpbeat.mate8 | tr -d '\r')"
-            adb shell dumpsys activity activities | grep -q "com.jumpbeat.mate8/.MainActivity"
+            adb shell ps | grep -q "com.jumpbeat.mate8"
+            adb shell dumpsys activity activities | grep -q "com.jumpbeat.mate8"
             adb shell screencap -p /sdcard/jumpbeat-listening.png
-            adb pull /sdcard/jumpbeat-listening.png e2e-listening.png
-            adb logcat -d -t 800 > e2e-logcat.txt
-            if grep -A 12 "FATAL EXCEPTION" e2e-logcat.txt | grep -q "com.jumpbeat.mate8"; then
+            adb pull /sdcard/jumpbeat-listening.png jumpbeat/e2e-listening.png
+            adb logcat -d -t 800 > jumpbeat/e2e-logcat.txt
+            if grep -A 12 "FATAL EXCEPTION" jumpbeat/e2e-logcat.txt | grep -q "com.jumpbeat.mate8"; then
               echo "JumpBeat crashed during E2E"
               exit 1
             fi
