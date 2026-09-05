@@ -59,7 +59,21 @@ public final class MainActivity extends Activity implements JumpBeatView.Control
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_AUDIO);
             return;
         }
-        startCounter();
+        beginCountdown();
+    }
+
+    private void beginCountdown() {
+        if (jumpView == null || jumpView.isListening() || jumpView.isCountingDown()) {
+            return;
+        }
+        jumpView.startCountdown(new Runnable() {
+            @Override
+            public void run() {
+                if (!isFinishing()) {
+                    startCounter();
+                }
+            }
+        });
     }
 
     private void startCounter() {
@@ -78,6 +92,7 @@ public final class MainActivity extends Activity implements JumpBeatView.Control
             audioCounter.stop();
         }
         if (jumpView != null) {
+            jumpView.cancelCountdown();
             jumpView.setListening(false);
         }
     }
@@ -110,6 +125,7 @@ public final class MainActivity extends Activity implements JumpBeatView.Control
             @Override
             public void run() {
                 if (jumpView != null) {
+                    jumpView.cancelCountdown();
                     jumpView.setListening(false);
                 }
                 Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
@@ -122,7 +138,7 @@ public final class MainActivity extends Activity implements JumpBeatView.Control
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQUEST_AUDIO) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                startCounter();
+                beginCountdown();
             } else {
                 Toast.makeText(this, "需要麦克风权限才能听到绳子击地声", Toast.LENGTH_LONG).show();
             }
