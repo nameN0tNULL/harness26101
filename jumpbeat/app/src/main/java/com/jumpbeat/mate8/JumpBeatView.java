@@ -27,6 +27,7 @@ public final class JumpBeatView extends View {
     private static final int ACCENT = Color.rgb(83, 221, 185);
     private static final int ACCENT_SOFT = Color.rgb(37, 72, 69);
     private static final int CHEER_BG = Color.rgb(24, 49, 46);
+    private static final long COUNTDOWN_MS = 3000L;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Handler handler = new Handler();
@@ -35,6 +36,9 @@ public final class JumpBeatView extends View {
     private int count = 0;
     private int sensitivity = 3;
     private boolean listening = false;
+    private boolean countingDown = false;
+    private long countdownStartedMs = 0L;
+    private Runnable countdownComplete;
     private long accumulatedMs = 0L;
     private long activeStartMs = 0L;
     private float jumpT = 1f;
@@ -52,6 +56,31 @@ public final class JumpBeatView extends View {
         }
     };
 
+    private final Runnable countdownTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (!countingDown) {
+                return;
+            }
+            long elapsed = SystemClock.elapsedRealtime() - countdownStartedMs;
+            if (elapsed >= COUNTDOWN_MS) {
+                countingDown = false;
+                countdownStartedMs = 0L;
+                Runnable complete = countdownComplete;
+                countdownComplete = null;
+                updateAccessibilityDescription();
+                invalidate();
+                if (complete != null) {
+                    complete.run();
+                }
+                return;
+            }
+            updateAccessibilityDescription();
+            invalidate();
+            handler.postDelayed(this, 32L);
+        }
+    };
+
     public JumpBeatView(Context context, Control control) {
         super(context);
         this.control = control;
@@ -61,10 +90,15 @@ public final class JumpBeatView extends View {
         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         updateAccessibilityDescription();
         paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeJoin(Paint.Join.ROUND);
     }
 
     public boolean isListening() {
         return listening;
+    }
+
+    public boolean isCountingDown() {
+        return countingDown;
     }
 
     public int getCountForTest() {
@@ -76,12 +110,40 @@ public final class JumpBeatView extends View {
         invalidate();
     }
 
+    public void startCountdown(Runnable onComplete) {
+        if (listening || countingDown) {
+            return;
+        }
+        countingDown = true;
+        countdownStartedMs = SystemClock.elapsedRealtime();
+        countdownComplete = onComplete;
+        encouragement = "准备开跳";
+        encouragementUntilMs = 0L;
+        handler.removeCallbacks(countdownTicker);
+        handler.post(countdownTicker);
+        updateAccessibilityDescription();
+        invalidate();
+    }
+
+    public void cancelCountdown() {
+        if (!countingDown) {
+            return;
+        }
+        countingDown = false;
+        countdownStartedMs = 0L;
+        countdownComplete = null;
+        handler.removeCallbacks(countdownTicker);
+        updateAccessibilityDescription();
+        invalidate();
+    }
+
     public void setListening(boolean value) {
         if (listening == value) {
             return;
         }
         long now = SystemClock.elapsedRealtime();
         if (value) {
+            cancelCountdown();
             activeStartMs = now;
             listening = true;
             showEncouragement("开跳！先找到自己的节奏", 2600L);
@@ -108,7 +170,7 @@ public final class JumpBeatView extends View {
     }
 
     public void resetSession() {
-        if (listening) {
+        if (listening || countingDown) {
             return;
         }
         count = 0;
@@ -122,8 +184,15 @@ public final class JumpBeatView extends View {
     }
 
     private void updateAccessibilityDescription() {
-        setContentDescription("跃动跳绳计数器，计数 " + count + " 次，"
-                + (listening ? "正在计数" : "已停止"));
+        String state;
+        if (countingDown) {
+            state = "正在倒计时";
+        } else if (listening) {
+            state = "正在计数";
+        } else {
+            state = "已停止";
+        }
+        setContentDescription("跃动跳绳计数器，计数 " + count + " 次，" + state);
     }
 
     private void updateEncouragement() {
@@ -187,6 +256,9 @@ public final class JumpBeatView extends View {
     @Override
     protected void onDetachedFromWindow() {
         handler.removeCallbacks(ticker);
+        handler.removeCallbacks(countdownTicker);
+        countdownComplete = null;
+        countingDown = false;
         if (animator != null) {
             animator.cancel();
         }
@@ -207,20 +279,28 @@ public final class JumpBeatView extends View {
         paint.setColor(MUTED);
         paint.setTextAlign(Paint.Align.CENTER);
         paint.setTextSize(h * 0.021f);
-        canvas.drawText(listening ? "正在听绳声 · 离线计数" : "跃动跳绳 · 麦克风计数", w * 0.5f, h * 0.062f, paint);
+        if (countingDown) {
+            canvas.drawText("准备开跳 · 倒数结束自动计数", w * 0.5f, h * 0.062f, paint);
+        } else {
+            canvas.drawText(listening ? "正在听绳声 · 离线计数" : "跃动跳绳 · 麦克风计数", w * 0.5f, h * 0.062f, paint);
+        }
 
-        canvas.save();
-        canvas.scale(countScale, countScale, w * 0.5f, h * 0.18f);
-        paint.setColor(FG);
-        paint.setTextSize(h * 0.125f);
-        paint.setFakeBoldText(true);
-        canvas.drawText(String.valueOf(count), w * 0.5f, h * 0.205f, paint);
-        paint.setFakeBoldText(false);
-        canvas.restore();
+        if (countingDown) {
+            drawCountdown(canvas, w, h);
+        } else {
+            canvas.save();
+            canvas.scale(countScale, countScale, w * 0.5f, h * 0.18f);
+            paint.setColor(FG);
+            paint.setTextSize(h * 0.125f);
+            paint.setFakeBoldText(true);
+            canvas.drawText(String.valueOf(count), w * 0.5f, h * 0.205f, paint);
+            paint.setFakeBoldText(false);
+            canvas.restore();
 
-        paint.setColor(MUTED);
-        paint.setTextSize(h * 0.020f);
-        canvas.drawText("次", w * 0.5f, h * 0.245f, paint);
+            paint.setColor(MUTED);
+            paint.setTextSize(h * 0.020f);
+            canvas.drawText("次", w * 0.5f, h * 0.245f, paint);
+        }
 
         drawMessage(canvas, w, h);
         drawPerson(canvas, w, h, pulse);
@@ -242,9 +322,40 @@ public final class JumpBeatView extends View {
         drawButton(canvas, w, h);
     }
 
+    private void drawCountdown(Canvas canvas, float w, float h) {
+        long elapsed = Math.max(0L, SystemClock.elapsedRealtime() - countdownStartedMs);
+        float progress = Math.min(1f, elapsed / (float) COUNTDOWN_MS);
+        int remaining = Math.max(1, 3 - (int) (elapsed / 1000L));
+        float centerX = w * 0.5f;
+        float centerY = h * 0.172f;
+        float radius = Math.min(w * 0.145f, h * 0.078f);
+
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(Math.max(6f, w * 0.012f));
+        paint.setColor(ACCENT_SOFT);
+        canvas.drawCircle(centerX, centerY, radius, paint);
+
+        paint.setColor(ACCENT);
+        RectF ring = new RectF(centerX - radius, centerY - radius,
+                centerX + radius, centerY + radius);
+        canvas.drawArc(ring, -90f, 360f * progress, false, paint);
+
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(FG);
+        paint.setFakeBoldText(true);
+        paint.setTextSize(h * 0.078f);
+        canvas.drawText(String.valueOf(remaining), centerX, centerY + h * 0.027f, paint);
+        paint.setFakeBoldText(false);
+    }
+
     private void drawMessage(Canvas canvas, float w, float h) {
         long now = SystemClock.elapsedRealtime();
-        if (listening && now <= encouragementUntilMs) {
+        if (countingDown) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(MUTED);
+            paint.setTextSize(h * 0.017f);
+            canvas.drawText("站稳位置，听到“开跳”提示后开始", w * 0.5f, h * 0.294f, paint);
+        } else if (listening && now <= encouragementUntilMs) {
             RectF bubble = new RectF(w * 0.17f, h * 0.262f, w * 0.83f, h * 0.315f);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(CHEER_BG);
@@ -264,54 +375,83 @@ public final class JumpBeatView extends View {
     }
 
     private void drawPerson(Canvas canvas, float w, float h, float pulse) {
-        float centerX = w * 0.5f;
-        float groundY = h * 0.615f;
-        float lift = h * 0.060f * pulse;
-        float hipY = groundY - h * 0.105f - lift;
-        float shoulderY = hipY - h * 0.105f;
-        float headY = shoulderY - h * 0.055f;
-        float headR = Math.min(w, h) * 0.025f;
+        final float centerX = w * 0.5f;
+        final float groundY = h * 0.642f;
+        final float lift = h * 0.042f * pulse;
 
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(Color.rgb(25, 31, 39));
-        float shadowW = w * (0.16f - 0.05f * pulse);
-        canvas.drawOval(new RectF(centerX - shadowW, groundY + h * 0.012f,
-                centerX + shadowW, groundY + h * 0.025f), paint);
+        float shadowW = w * (0.15f - 0.045f * pulse);
+        canvas.drawOval(new RectF(centerX - shadowW, groundY + h * 0.008f,
+                centerX + shadowW, groundY + h * 0.020f), paint);
 
+        canvas.save();
+        canvas.translate(0f, -lift);
+
+        final float headR = h * 0.027f;
+        final float headCenterY = groundY - h * 0.252f;
+        final float torsoTop = groundY - h * 0.226f;
+        final float torsoBottom = groundY - h * 0.112f;
+        final float torsoHalfW = w * 0.060f;
+        final float shoulderY = torsoTop + h * 0.022f;
+        final float handY = shoulderY + h * 0.072f;
+        final float handDx = w * 0.145f;
+        final float elbowDx = w * 0.086f;
+        final float elbowY = shoulderY + h * 0.042f;
+
+        // 绳子先画在人物后面。整个绳圈和人物使用同一平移，不会切到头部。
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(Math.max(3f, w * 0.008f));
         paint.setColor(ACCENT);
-        RectF rope = new RectF(centerX - w * 0.22f, shoulderY - h * 0.035f,
-                centerX + w * 0.22f, groundY + h * 0.035f);
-        float ropeStart = -160f + (250f * jumpT);
-        canvas.drawArc(rope, ropeStart, 205f, false, paint);
+        float ropeTop = Math.max(h * 0.326f, headCenterY - headR - h * 0.025f);
+        RectF rope = new RectF(centerX - w * 0.225f, ropeTop,
+                centerX + w * 0.225f, groundY + h * 0.012f);
+        canvas.drawArc(rope, 166f, 208f, false, paint);
 
+        // 一体化剪影：头部轻微压住颈部，身体任何时候都作为一个整体移动。
+        paint.setStyle(Paint.Style.FILL);
         paint.setColor(FG);
-        paint.setStrokeWidth(Math.max(5f, w * 0.011f));
-        canvas.drawCircle(centerX, headY, headR, paint);
-        canvas.drawLine(centerX, shoulderY, centerX, hipY, paint);
+        canvas.drawCircle(centerX, headCenterY, headR, paint);
+        canvas.drawRoundRect(new RectF(centerX - w * 0.022f,
+                headCenterY + headR * 0.72f,
+                centerX + w * 0.022f,
+                torsoTop + h * 0.018f),
+                w * 0.012f, w * 0.012f, paint);
+        canvas.drawRoundRect(new RectF(centerX - torsoHalfW, torsoTop,
+                centerX + torsoHalfW, torsoBottom),
+                w * 0.038f, w * 0.038f, paint);
 
-        float handY = shoulderY + h * 0.060f;
-        float handDx = w * 0.115f;
-        float elbowDx = w * 0.060f;
-        canvas.drawLine(centerX, shoulderY + h * 0.012f, centerX - elbowDx, shoulderY + h * 0.045f, paint);
-        canvas.drawLine(centerX - elbowDx, shoulderY + h * 0.045f, centerX - handDx, handY, paint);
-        canvas.drawLine(centerX, shoulderY + h * 0.012f, centerX + elbowDx, shoulderY + h * 0.045f, paint);
-        canvas.drawLine(centerX + elbowDx, shoulderY + h * 0.045f, centerX + handDx, handY, paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setColor(FG);
+        paint.setStrokeWidth(Math.max(9f, w * 0.030f));
+        canvas.drawLine(centerX - torsoHalfW * 0.72f, shoulderY,
+                centerX - elbowDx, elbowY, paint);
+        canvas.drawLine(centerX - elbowDx, elbowY,
+                centerX - handDx, handY, paint);
+        canvas.drawLine(centerX + torsoHalfW * 0.72f, shoulderY,
+                centerX + elbowDx, elbowY, paint);
+        canvas.drawLine(centerX + elbowDx, elbowY,
+                centerX + handDx, handY, paint);
 
-        float footY = groundY - lift;
-        float kneeY = hipY + h * 0.072f;
-        float kneeDx = w * (0.038f + 0.020f * pulse);
-        float footDx = w * 0.070f;
-        canvas.drawLine(centerX, hipY, centerX - kneeDx, kneeY, paint);
-        canvas.drawLine(centerX - kneeDx, kneeY, centerX - footDx, footY, paint);
-        canvas.drawLine(centerX, hipY, centerX + kneeDx, kneeY, paint);
-        canvas.drawLine(centerX + kneeDx, kneeY, centerX + footDx, footY, paint);
+        float legStartY = torsoBottom - h * 0.006f;
+        float kneeY = groundY - h * 0.056f;
+        float kneeDx = w * (0.032f + 0.012f * pulse);
+        float footDx = w * 0.043f;
+        paint.setStrokeWidth(Math.max(10f, w * 0.034f));
+        canvas.drawLine(centerX - w * 0.026f, legStartY,
+                centerX - kneeDx, kneeY, paint);
+        canvas.drawLine(centerX - kneeDx, kneeY,
+                centerX - footDx, groundY, paint);
+        canvas.drawLine(centerX + w * 0.026f, legStartY,
+                centerX + kneeDx, kneeY, paint);
+        canvas.drawLine(centerX + kneeDx, kneeY,
+                centerX + footDx, groundY, paint);
 
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(ACCENT);
-        canvas.drawCircle(centerX - handDx, handY, w * 0.010f, paint);
-        canvas.drawCircle(centerX + handDx, handY, w * 0.010f, paint);
+        canvas.drawCircle(centerX - handDx, handY, w * 0.017f, paint);
+        canvas.drawCircle(centerX + handDx, handY, w * 0.017f, paint);
+
+        canvas.restore();
     }
 
     private void drawSensitivity(Canvas canvas, float w, float h) {
@@ -336,13 +476,21 @@ public final class JumpBeatView extends View {
     private void drawButton(Canvas canvas, float w, float h) {
         RectF button = new RectF(w * 0.17f, h * 0.845f, w * 0.83f, h * 0.935f);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(listening ? Color.rgb(47, 55, 65) : ACCENT);
+        paint.setColor((listening || countingDown) ? Color.rgb(47, 55, 65) : ACCENT);
         canvas.drawRoundRect(button, h * 0.045f, h * 0.045f, paint);
 
         paint.setTextSize(h * 0.026f);
         paint.setFakeBoldText(true);
-        paint.setColor(listening ? FG : BG);
-        canvas.drawText(listening ? "结束本组" : (count > 0 ? "继续跳" : "开始跳绳"), w * 0.5f, h * 0.902f, paint);
+        paint.setColor((listening || countingDown) ? FG : BG);
+        String label;
+        if (countingDown) {
+            label = "准备中…";
+        } else if (listening) {
+            label = "结束本组";
+        } else {
+            label = count > 0 ? "继续跳" : "开始跳绳";
+        }
+        canvas.drawText(label, w * 0.5f, h * 0.902f, paint);
         paint.setFakeBoldText(false);
     }
 
@@ -363,12 +511,12 @@ public final class JumpBeatView extends View {
         float w = getWidth();
         float h = getHeight();
 
-        if (!listening && count > 0 && y < h * 0.29f) {
+        if (!listening && !countingDown && count > 0 && y < h * 0.29f) {
             resetSession();
             return true;
         }
 
-        if (y >= h * 0.73f && y <= h * 0.82f) {
+        if (!countingDown && y >= h * 0.73f && y <= h * 0.82f) {
             if (x < w * 0.38f && sensitivity > 1) {
                 setSensitivity(sensitivity - 1);
                 control.onSensitivityChanged(sensitivity);
@@ -382,7 +530,9 @@ public final class JumpBeatView extends View {
         }
 
         if (y >= h * 0.82f) {
-            if (listening) {
+            if (countingDown) {
+                cancelCountdown();
+            } else if (listening) {
                 control.onStopRequested();
             } else {
                 control.onStartRequested();
