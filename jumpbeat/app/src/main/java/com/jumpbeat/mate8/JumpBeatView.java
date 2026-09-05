@@ -55,7 +55,8 @@ public final class JumpBeatView extends View {
         setBackgroundColor(BG);
         setKeepScreenOn(true);
         setFocusable(true);
-        setContentDescription("JumpBeat 跳绳计数器");
+        setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        updateAccessibilityDescription();
         paint.setStrokeCap(Paint.Cap.ROUND);
     }
 
@@ -87,10 +88,12 @@ public final class JumpBeatView extends View {
             handler.removeCallbacks(ticker);
             invalidate();
         }
+        updateAccessibilityDescription();
     }
 
     public void registerJump() {
         count += 1;
+        updateAccessibilityDescription();
         animateJump();
         invalidate();
     }
@@ -103,7 +106,13 @@ public final class JumpBeatView extends View {
         accumulatedMs = 0L;
         activeStartMs = 0L;
         jumpT = 1f;
+        updateAccessibilityDescription();
         invalidate();
+    }
+
+    private void updateAccessibilityDescription() {
+        setContentDescription("JumpBeat 跳绳计数器，计数 " + count + " 次，"
+                + (listening ? "正在计数" : "已停止"));
     }
 
     private long elapsedMs() {
