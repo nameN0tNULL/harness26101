@@ -1,4 +1,4 @@
-name: JumpBeat Android CI
+name: XiangXiang Jump Rope Android CI
 
 on:
   push:
@@ -27,7 +27,9 @@ jobs:
 
       - name: Unit tests and APK build
         working-directory: jumpbeat
-        run: gradle testDebugUnitTest assembleDebug --stacktrace
+        run: |
+          gradle testDebugUnitTest assembleDebug --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk "app/build/outputs/apk/debug/香香跳绳-v0.3-debug.apk"
 
       - name: Android emulator E2E
         uses: reactivecircus/android-emulator-runner@v2
@@ -38,42 +40,38 @@ jobs:
           profile: Nexus 5
           disable-animations: true
           script: |
-            adb install -r jumpbeat/app/build/outputs/apk/debug/app-debug.apk
+            adb install -r "jumpbeat/app/build/outputs/apk/debug/香香跳绳-v0.3-debug.apk"
             adb shell pm grant com.jumpbeat.mate8 android.permission.RECORD_AUDIO
 
-            # Existing count-event UI path.
             adb shell am force-stop com.jumpbeat.mate8
             adb shell am start -W -n com.jumpbeat.mate8/.MainActivity --ez e2e_jump true
             sleep 2
             adb shell uiautomator dump /sdcard/window.xml
-            adb shell cat /sdcard/window.xml | grep -q "计数 1 次"
-            adb shell screencap -p /sdcard/jumpbeat-e2e-count.png
-            adb pull /sdcard/jumpbeat-e2e-count.png jumpbeat-e2e-count.png
+            adb shell cat /sdcard/window.xml | grep -q "香香跳绳计数器，计数 1 次"
+            adb shell screencap -p /sdcard/xiangxiang-e2e-count.png
+            adb pull /sdcard/xiangxiang-e2e-count.png xiangxiang-e2e-count.png
 
-            # Capture the real countdown one second after the tap in a single device-side shell.
-            # This avoids a slow uiautomator dump consuming the whole 3-second countdown.
             adb shell am force-stop com.jumpbeat.mate8
             adb shell am start -W -n com.jumpbeat.mate8/.MainActivity
             sleep 1
-            adb shell 'input tap 540 1710; sleep 1; screencap -p /sdcard/jumpbeat-e2e-countdown.png'
-            adb pull /sdcard/jumpbeat-e2e-countdown.png jumpbeat-e2e-countdown.png
+            adb shell 'input tap 540 1710; sleep 1; screencap -p /sdcard/xiangxiang-e2e-countdown.png'
+            adb pull /sdcard/xiangxiang-e2e-countdown.png xiangxiang-e2e-countdown.png
 
-            # By now the real 3-2-1 countdown must have completed and microphone counting must be active.
             sleep 3
             adb shell uiautomator dump /sdcard/listening.xml
             adb shell cat /sdcard/listening.xml | grep -q "正在计数"
-            adb shell screencap -p /sdcard/jumpbeat-e2e-listening.png
-            adb pull /sdcard/jumpbeat-e2e-listening.png jumpbeat-e2e-listening.png
+            adb shell screencap -p /sdcard/xiangxiang-e2e-listening.png
+            adb pull /sdcard/xiangxiang-e2e-listening.png xiangxiang-e2e-listening.png
 
-      - name: Upload test APK and screenshots
+      - name: Upload APK and screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: jumpbeat-mate8-debug
+          name: xiangxiang-jumprope-v0.3
           path: |
-            jumpbeat/app/build/outputs/apk/debug/app-debug.apk
-            jumpbeat-e2e-count.png
-            jumpbeat-e2e-countdown.png
-            jumpbeat-e2e-listening.png
+            jumpbeat/app/build/outputs/apk/debug/香香跳绳-v0.3-debug.apk
+            xiangxiang-e2e-count.png
+            xiangxiang-e2e-countdown.png
+            xiangxiang-e2e-listening.png
           if-no-files-found: warn
           retention-days: 14
