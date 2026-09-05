@@ -70,10 +70,7 @@ jobs:
             adb shell screencap -p /sdcard/jumpbeat-listening.png
             adb pull /sdcard/jumpbeat-listening.png jumpbeat/e2e-listening.png
             adb logcat -d -t 800 > jumpbeat/e2e-logcat.txt
-            if grep -A 12 "FATAL EXCEPTION" jumpbeat/e2e-logcat.txt | grep -q "com.jumpbeat.mate8"; then
-              echo "JumpBeat crashed during E2E"
-              exit 1
-            fi
+            test -z "$(grep -A 12 'FATAL EXCEPTION' jumpbeat/e2e-logcat.txt | grep 'com.jumpbeat.mate8' || true)"
 
       - name: Upload APK and E2E evidence
         if: always()
