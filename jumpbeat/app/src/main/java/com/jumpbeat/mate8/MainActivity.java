@@ -10,12 +10,12 @@ import android.widget.Toast;
 
 import com.jumpbeat.mate8.audio.AudioCounter;
 
-public final class MainActivity extends Activity implements JumpBeatView.Control, AudioCounter.Callback {
+public final class MainActivity extends Activity implements XiangXiangView.Control, AudioCounter.Callback {
     private static final int REQUEST_AUDIO = 1407;
     private static final String PREFS = "jumpbeat";
     private static final String KEY_SENSITIVITY = "sensitivity";
 
-    private JumpBeatView jumpView;
+    private XiangXiangView jumpView;
     private AudioCounter audioCounter;
     private int sensitivity = 3;
 
@@ -29,7 +29,7 @@ public final class MainActivity extends Activity implements JumpBeatView.Control
         sensitivity = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getInt(KEY_SENSITIVITY, 3);
 
-        jumpView = new JumpBeatView(this, this);
+        jumpView = new XiangXiangView(this, this);
         jumpView.setSensitivity(sensitivity);
         setContentView(jumpView);
 
@@ -59,27 +59,29 @@ public final class MainActivity extends Activity implements JumpBeatView.Control
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_AUDIO);
             return;
         }
-        beginCountdown();
+        beginCountdownAndCalibration();
     }
 
-    private void beginCountdown() {
+    private void beginCountdownAndCalibration() {
         if (jumpView == null || jumpView.isListening() || jumpView.isCountingDown()) {
             return;
         }
+
+        // Microphone starts before the visible 3-2-1 countdown, so those exact three seconds
+        // are used to learn the current room/floor noise without delaying the workout.
+        if (!audioCounter.startCalibrating()) {
+            return;
+        }
+
         jumpView.startCountdown(new Runnable() {
             @Override
             public void run() {
-                if (!isFinishing()) {
-                    startCounter();
+                if (!isFinishing() && audioCounter != null && audioCounter.isRunning()) {
+                    audioCounter.finishCalibration();
+                    jumpView.setListening(true);
                 }
             }
         });
-    }
-
-    private void startCounter() {
-        if (audioCounter.start()) {
-            jumpView.setListening(true);
-        }
     }
 
     @Override
@@ -100,7 +102,9 @@ public final class MainActivity extends Activity implements JumpBeatView.Control
     @Override
     public void onSensitivityChanged(int level) {
         sensitivity = level;
-        audioCounter.setSensitivity(level);
+        if (audioCounter != null) {
+            audioCounter.setSensitivity(level);
+        }
         getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putInt(KEY_SENSITIVITY, level)
@@ -138,7 +142,7 @@ public final class MainActivity extends Activity implements JumpBeatView.Control
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQUEST_AUDIO) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                beginCountdown();
+                beginCountdownAndCalibration();
             } else {
                 Toast.makeText(this, "需要麦克风权限才能听到绳子击地声", Toast.LENGTH_LONG).show();
             }
