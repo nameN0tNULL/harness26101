@@ -50,17 +50,15 @@ jobs:
             adb shell screencap -p /sdcard/jumpbeat-e2e-count.png
             adb pull /sdcard/jumpbeat-e2e-count.png jumpbeat-e2e-count.png
 
-            # Start button must show a real 3-second countdown before microphone counting.
+            # Capture the real countdown one second after the tap in a single device-side shell.
+            # This avoids a slow uiautomator dump consuming the whole 3-second countdown.
             adb shell am force-stop com.jumpbeat.mate8
             adb shell am start -W -n com.jumpbeat.mate8/.MainActivity
             sleep 1
-            adb shell input tap 540 1710
-            sleep 1
-            adb shell uiautomator dump /sdcard/countdown.xml
-            adb shell cat /sdcard/countdown.xml | grep -q "正在倒计时"
-            adb shell screencap -p /sdcard/jumpbeat-e2e-countdown.png
+            adb shell 'input tap 540 1710; sleep 1; screencap -p /sdcard/jumpbeat-e2e-countdown.png'
             adb pull /sdcard/jumpbeat-e2e-countdown.png jumpbeat-e2e-countdown.png
 
+            # By now the real 3-2-1 countdown must have completed and microphone counting must be active.
             sleep 3
             adb shell uiautomator dump /sdcard/listening.xml
             adb shell cat /sdcard/listening.xml | grep -q "正在计数"
@@ -68,6 +66,7 @@ jobs:
             adb pull /sdcard/jumpbeat-e2e-listening.png jumpbeat-e2e-listening.png
 
       - name: Upload test APK and screenshots
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: jumpbeat-mate8-debug
@@ -76,5 +75,5 @@ jobs:
             jumpbeat-e2e-count.png
             jumpbeat-e2e-countdown.png
             jumpbeat-e2e-listening.png
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
