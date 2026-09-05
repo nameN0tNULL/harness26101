@@ -39,20 +39,42 @@ jobs:
           disable-animations: true
           script: |
             adb install -r jumpbeat/app/build/outputs/apk/debug/app-debug.apk
+            adb shell pm grant com.jumpbeat.mate8 android.permission.RECORD_AUDIO
+
+            # Existing count-event UI path.
             adb shell am force-stop com.jumpbeat.mate8
             adb shell am start -W -n com.jumpbeat.mate8/.MainActivity --ez e2e_jump true
             sleep 2
             adb shell uiautomator dump /sdcard/window.xml
             adb shell cat /sdcard/window.xml | grep -q "计数 1 次"
-            adb shell screencap -p /sdcard/jumpbeat-e2e.png
-            adb pull /sdcard/jumpbeat-e2e.png jumpbeat-e2e.png
+            adb shell screencap -p /sdcard/jumpbeat-e2e-count.png
+            adb pull /sdcard/jumpbeat-e2e-count.png jumpbeat-e2e-count.png
 
-      - name: Upload test APK and screenshot
+            # Start button must show a real 3-second countdown before microphone counting.
+            adb shell am force-stop com.jumpbeat.mate8
+            adb shell am start -W -n com.jumpbeat.mate8/.MainActivity
+            sleep 1
+            adb shell input tap 540 1710
+            sleep 1
+            adb shell uiautomator dump /sdcard/countdown.xml
+            adb shell cat /sdcard/countdown.xml | grep -q "正在倒计时"
+            adb shell screencap -p /sdcard/jumpbeat-e2e-countdown.png
+            adb pull /sdcard/jumpbeat-e2e-countdown.png jumpbeat-e2e-countdown.png
+
+            sleep 3
+            adb shell uiautomator dump /sdcard/listening.xml
+            adb shell cat /sdcard/listening.xml | grep -q "正在计数"
+            adb shell screencap -p /sdcard/jumpbeat-e2e-listening.png
+            adb pull /sdcard/jumpbeat-e2e-listening.png jumpbeat-e2e-listening.png
+
+      - name: Upload test APK and screenshots
         uses: actions/upload-artifact@v4
         with:
           name: jumpbeat-mate8-debug
           path: |
             jumpbeat/app/build/outputs/apk/debug/app-debug.apk
-            jumpbeat-e2e.png
+            jumpbeat-e2e-count.png
+            jumpbeat-e2e-countdown.png
+            jumpbeat-e2e-listening.png
           if-no-files-found: error
           retention-days: 14
