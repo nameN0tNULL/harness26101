@@ -37,6 +37,10 @@ public final class MainActivity extends Activity implements JumpBeatView.Control
 
         audioCounter = new AudioCounter(this);
         audioCounter.setSensitivity(sensitivity);
+
+        if (BuildConfig.DEBUG && getIntent().getBooleanExtra("e2e_jump", false)) {
+            jumpView.registerJump();
+        }
     }
 
     private void hideSystemUi() {
