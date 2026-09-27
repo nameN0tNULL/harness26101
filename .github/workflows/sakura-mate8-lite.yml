@@ -33,18 +33,11 @@ jobs:
           if [ ! -x "$SDKMANAGER" ]; then
             SDKMANAGER="$(command -v sdkmanager)"
           fi
-          echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Unpack source
-        run: |
-          rm -rf sakura-mate8-lite/buildsrc
-          mkdir -p sakura-mate8-lite/buildsrc
-          unzip -q sakura-mate8-lite/SakuraMate8Lite-source.zip -d sakura-mate8-lite/buildsrc
-
       - name: Build APK
-        working-directory: sakura-mate8-lite/buildsrc/SakuraMate8Lite
+        working-directory: sakura-mate8-lite/project
         run: |
           gradle --no-daemon :app:assembleDebug --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/SakuraMate8Lite-Android7-debug.apk
@@ -59,7 +52,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none
           script: |
-            APK="sakura-mate8-lite/buildsrc/SakuraMate8Lite/app/build/outputs/apk/debug/SakuraMate8Lite-Android7-debug.apk"
+            APK="sakura-mate8-lite/project/app/build/outputs/apk/debug/SakuraMate8Lite-Android7-debug.apk"
             adb install -r "$APK"
             adb shell am force-stop com.sakuralite.mate8
             adb shell am start -W -n com.sakuralite.mate8/.MainActivity
@@ -79,7 +72,7 @@ jobs:
         with:
           name: SakuraMate8Lite-Android7-debug
           path: |
-            sakura-mate8-lite/buildsrc/SakuraMate8Lite/app/build/outputs/apk/debug/SakuraMate8Lite-Android7-debug.apk
+            sakura-mate8-lite/project/app/build/outputs/apk/debug/SakuraMate8Lite-Android7-debug.apk
             sakura-mate8-lite/sakura-ui.xml
             sakura-mate8-lite/sakura-mate8-lite.png
             sakura-mate8-lite/sakura-logcat.txt
