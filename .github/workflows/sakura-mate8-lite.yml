@@ -26,19 +26,6 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Install Android build SDK
-        shell: bash
-        run: |
-          SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER="$(command -v sdkmanager)"
-          fi
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-          adb kill-server || true
-          adb start-server
-          adb version
-
       - name: Build APK
         working-directory: sakura-mate8-lite/project
         run: |
