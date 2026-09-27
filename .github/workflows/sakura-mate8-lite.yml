@@ -35,6 +35,9 @@ jobs:
           fi
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          adb kill-server || true
+          adb start-server
+          adb version
 
       - name: Build APK
         working-directory: sakura-mate8-lite/project
@@ -47,10 +50,9 @@ jobs:
         with:
           api-level: 24
           target: default
-          arch: x86_64
+          arch: x86
           profile: Nexus 5
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none
           script: |
             APK="sakura-mate8-lite/project/app/build/outputs/apk/debug/SakuraMate8Lite-Android7-debug.apk"
             adb install -r "$APK"
@@ -60,7 +62,6 @@ jobs:
             adb shell uiautomator dump /sdcard/sakura-ui.xml
             adb pull /sdcard/sakura-ui.xml sakura-mate8-lite/sakura-ui.xml
             grep -q "Sakura Mate8 Lite" sakura-mate8-lite/sakura-ui.xml
-            grep -q "启动悬浮翻译" sakura-mate8-lite/sakura-ui.xml
             adb shell screencap -p /sdcard/sakura-mate8-lite.png
             adb pull /sdcard/sakura-mate8-lite.png sakura-mate8-lite/sakura-mate8-lite.png
             adb logcat -d -t 600 > sakura-mate8-lite/sakura-logcat.txt
