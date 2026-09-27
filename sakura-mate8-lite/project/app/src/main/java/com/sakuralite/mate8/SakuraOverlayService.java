@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -38,10 +39,15 @@ public class SakuraOverlayService extends Service {
     private static final String CHANNEL_ID = "sakura_mate8_lite";
 
     private WindowManager wm;
-    private TextView button;
+    private TextView translateButton;
+    private TextView selectButton;
     private TextView resultView;
-    private WindowManager.LayoutParams buttonParams;
+    private WindowManager.LayoutParams translateParams;
+    private WindowManager.LayoutParams selectParams;
     private WindowManager.LayoutParams resultParams;
+
+    private SelectionOverlayView selectionView;
+    private WindowManager.LayoutParams selectionParams;
 
     private MediaProjection projection;
     private VirtualDisplay display;
@@ -54,12 +60,15 @@ public class SakuraOverlayService extends Service {
 
     private String endpoint;
     private String secret;
-    private float cropRatio = 0.55f;
+    private float fallbackCropRatio = 0.55f;
     private volatile boolean busy;
+
+    private SharedPreferences prefs;
 
     @Override
     public void onCreate() {
         super.onCreate();
+        prefs = getSharedPreferences("sakura_lite", MODE_PRIVATE);
         main = new Handler(Looper.getMainLooper());
         captureThread = new HandlerThread("SakuraCapture");
         captureThread.start();
@@ -79,7 +88,7 @@ public class SakuraOverlayService extends Service {
 
         endpoint = intent.getStringExtra("endpoint");
         secret = intent.getStringExtra("secret");
-        cropRatio = intent.getFloatExtra("crop", 0.55f);
+        fallbackCropRatio = intent.getFloatExtra("crop", 0.55f);
         int resultCode = intent.getIntExtra("result_code", 0);
         Intent resultData = intent.getParcelableExtra("result_data");
 
@@ -135,24 +144,13 @@ public class SakuraOverlayService extends Service {
     }
 
     private void createOverlays() {
-        if (wm == null || button != null) return;
+        if (wm == null || translateButton != null) return;
 
-        button = new TextView(this);
-        button.setText("译");
-        button.setTextColor(Color.WHITE);
-        button.setTextSize(18f);
-        button.setGravity(Gravity.CENTER);
-        button.setPadding(dp(12), dp(8), dp(12), dp(8));
-        button.setBackground(roundRect(0xDD222222, dp(20)));
+        translateButton = smallButton("译");
+        selectButton = smallButton("框");
 
-        buttonParams = new WindowManager.LayoutParams(
-                dp(54), dp(54),
-                overlayType(),
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT);
-        buttonParams.gravity = Gravity.TOP | Gravity.END;
-        buttonParams.x = dp(12);
-        buttonParams.y = dp(220);
+        translateParams = buttonParams(dp(12), dp(220));
+        selectParams = buttonParams(dp(12), dp(282));
 
         resultView = new TextView(this);
         resultView.setTextColor(Color.WHITE);
@@ -170,19 +168,113 @@ public class SakuraOverlayService extends Service {
         resultParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         resultParams.y = dp(70);
 
-        button.setOnClickListener(new View.OnClickListener() {
+        translateButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 requestCapture();
             }
         });
 
+        selectButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showSelectionOverlay();
+            }
+        });
+
         try {
-            wm.addView(button, buttonParams);
+            wm.addView(translateButton, translateParams);
+            wm.addView(selectButton, selectParams);
             wm.addView(resultView, resultParams);
         } catch (Exception e) {
             toast("无法创建悬浮窗：" + safe(e));
             stopSelf();
         }
+    }
+
+    private TextView smallButton(String label) {
+        TextView button = new TextView(this);
+        button.setText(label);
+        button.setTextColor(Color.WHITE);
+        button.setTextSize(18f);
+        button.setGravity(Gravity.CENTER);
+        button.setPadding(dp(12), dp(8), dp(12), dp(8));
+        button.setBackground(roundRect(0xDD222222, dp(20)));
+        return button;
+    }
+
+    private WindowManager.LayoutParams buttonParams(int x, int y) {
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                dp(54), dp(54),
+                overlayType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT);
+        p.gravity = Gravity.TOP | Gravity.END;
+        p.x = x;
+        p.y = y;
+        return p;
+    }
+
+    private void showSelectionOverlay() {
+        if (wm == null || selectionView != null || busy) return;
+
+        final DisplayMetrics dm = new DisplayMetrics();
+        wm.getDefaultDisplay().getRealMetrics(dm);
+
+        float left = prefs.getFloat("crop_left", 0f) * dm.widthPixels;
+        float top = prefs.getFloat("crop_top", 1f - fallbackCropRatio) * dm.heightPixels;
+        float right = prefs.getFloat("crop_right", 1f) * dm.widthPixels;
+        float bottom = prefs.getFloat("crop_bottom", 1f) * dm.heightPixels;
+
+        selectionView = new SelectionOverlayView(
+                this,
+                left, top, right, bottom,
+                new SelectionOverlayView.Listener() {
+                    @Override
+                    public void onSelected(float l, float t, float r, float b) {
+                        prefs.edit()
+                                .putFloat("crop_left", l)
+                                .putFloat("crop_top", t)
+                                .putFloat("crop_right", r)
+                                .putFloat("crop_bottom", b)
+                                .apply();
+                        hideSelectionOverlay();
+                        toast("识别区域已保存");
+                    }
+
+                    @Override
+                    public void onCancelled() {
+                        hideSelectionOverlay();
+                    }
+                });
+
+        selectionParams = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                overlayType(),
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT);
+        selectionParams.gravity = Gravity.TOP | Gravity.START;
+
+        try {
+            if (translateButton != null) translateButton.setVisibility(View.GONE);
+            if (selectButton != null) selectButton.setVisibility(View.GONE);
+            if (resultView != null) resultView.setVisibility(View.GONE);
+            wm.addView(selectionView, selectionParams);
+        } catch (Exception e) {
+            selectionView = null;
+            if (translateButton != null) translateButton.setVisibility(View.VISIBLE);
+            if (selectButton != null) selectButton.setVisibility(View.VISIBLE);
+            toast("无法进入框选模式：" + safe(e));
+        }
+    }
+
+    private void hideSelectionOverlay() {
+        if (selectionView != null && wm != null) {
+            try { wm.removeView(selectionView); } catch (Exception ignored) {}
+            selectionView = null;
+        }
+        if (translateButton != null) translateButton.setVisibility(View.VISIBLE);
+        if (selectButton != null) selectButton.setVisibility(View.VISIBLE);
     }
 
     private GradientDrawable roundRect(int color, int radius) {
@@ -213,9 +305,10 @@ public class SakuraOverlayService extends Service {
     }
 
     private void requestCapture() {
-        if (busy || reader == null) return;
+        if (busy || reader == null || selectionView != null) return;
         busy = true;
-        button.setVisibility(View.INVISIBLE);
+        translateButton.setVisibility(View.INVISIBLE);
+        selectButton.setVisibility(View.INVISIBLE);
         resultView.setVisibility(View.GONE);
 
         capture.postDelayed(new Runnable() {
@@ -260,8 +353,9 @@ public class SakuraOverlayService extends Service {
             final byte[] jpeg = toJpeg(image);
             main.post(new Runnable() {
                 @Override public void run() {
-                    button.setVisibility(View.VISIBLE);
-                    button.setText("…");
+                    translateButton.setVisibility(View.VISIBLE);
+                    selectButton.setVisibility(View.VISIBLE);
+                    translateButton.setText("…");
                 }
             });
 
@@ -295,9 +389,17 @@ public class SakuraOverlayService extends Service {
         Bitmap padded = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888);
         padded.copyPixelsFromBuffer(buffer);
 
-        int y = Math.max(0, Math.min(height - 1,
-                Math.round(height * (1.0f - cropRatio))));
-        Bitmap cropped = Bitmap.createBitmap(padded, 0, y, width, height - y);
+        float lf = prefs.getFloat("crop_left", 0f);
+        float tf = prefs.getFloat("crop_top", 1f - fallbackCropRatio);
+        float rf = prefs.getFloat("crop_right", 1f);
+        float bf = prefs.getFloat("crop_bottom", 1f);
+
+        int left = clamp(Math.round(lf * width), 0, width - 1);
+        int top = clamp(Math.round(tf * height), 0, height - 1);
+        int right = clamp(Math.round(rf * width), left + 1, width);
+        int bottom = clamp(Math.round(bf * height), top + 1, height);
+
+        Bitmap cropped = Bitmap.createBitmap(padded, left, top, right - left, bottom - top);
         padded.recycle();
 
         Bitmap output = cropped;
@@ -314,6 +416,10 @@ public class SakuraOverlayService extends Service {
         }
         output.recycle();
         return bytes.toByteArray();
+    }
+
+    private int clamp(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
     }
 
     private void send(byte[] jpeg) {
@@ -337,9 +443,12 @@ public class SakuraOverlayService extends Service {
 
     private void finishBusy() {
         busy = false;
-        if (button != null) {
-            button.setVisibility(View.VISIBLE);
-            button.setText("译");
+        if (translateButton != null) {
+            translateButton.setVisibility(View.VISIBLE);
+            translateButton.setText("译");
+        }
+        if (selectButton != null) {
+            selectButton.setVisibility(View.VISIBLE);
         }
     }
 
@@ -370,8 +479,11 @@ public class SakuraOverlayService extends Service {
     public void onDestroy() {
         busy = false;
 
+        hideSelectionOverlay();
+
         if (wm != null) {
-            try { if (button != null) wm.removeView(button); } catch (Exception ignored) {}
+            try { if (translateButton != null) wm.removeView(translateButton); } catch (Exception ignored) {}
+            try { if (selectButton != null) wm.removeView(selectButton); } catch (Exception ignored) {}
             try { if (resultView != null) wm.removeView(resultView); } catch (Exception ignored) {}
         }
 
