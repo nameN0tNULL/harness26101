@@ -1,0 +1,82 @@
+name: Sakura Mate8 Lite Android CI
+
+on:
+  push:
+    branches:
+      - sakura-mate8-lite
+  workflow_dispatch:
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build SDK
+        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Unpack source
+        run: |
+          rm -rf sakura-mate8-lite/buildsrc
+          mkdir -p sakura-mate8-lite/buildsrc
+          unzip -q sakura-mate8-lite/SakuraMate8Lite-source.zip -d sakura-mate8-lite/buildsrc
+
+      - name: Build APK
+        working-directory: sakura-mate8-lite/buildsrc/SakuraMate8Lite
+        run: |
+          gradle --no-daemon :app:assembleDebug --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/SakuraMate8Lite-Android7-debug.apk
+
+      - name: API 24 emulator smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 24
+          target: default
+          arch: x86_64
+          profile: Nexus 5
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none
+          script: |
+            APK="sakura-mate8-lite/buildsrc/SakuraMate8Lite/app/build/outputs/apk/debug/SakuraMate8Lite-Android7-debug.apk"
+            adb install -r "$APK"
+            adb shell am force-stop com.sakuralite.mate8
+            adb shell am start -W -n com.sakuralite.mate8/.MainActivity
+            sleep 2
+            adb shell uiautomator dump /sdcard/sakura-ui.xml
+            adb pull /sdcard/sakura-ui.xml sakura-mate8-lite/sakura-ui.xml
+            grep -q "Sakura Mate8 Lite" sakura-mate8-lite/sakura-ui.xml
+            grep -q "启动悬浮翻译" sakura-mate8-lite/sakura-ui.xml
+            adb shell screencap -p /sdcard/sakura-mate8-lite.png
+            adb pull /sdcard/sakura-mate8-lite.png sakura-mate8-lite/sakura-mate8-lite.png
+            adb logcat -d -t 600 > sakura-mate8-lite/sakura-logcat.txt
+            test -z "$(grep -A 12 'FATAL EXCEPTION' sakura-mate8-lite/sakura-logcat.txt | grep 'com.sakuralite.mate8' || true)"
+
+      - name: Upload APK and smoke-test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SakuraMate8Lite-Android7-debug
+          path: |
+            sakura-mate8-lite/buildsrc/SakuraMate8Lite/app/build/outputs/apk/debug/SakuraMate8Lite-Android7-debug.apk
+            sakura-mate8-lite/sakura-ui.xml
+            sakura-mate8-lite/sakura-mate8-lite.png
+            sakura-mate8-lite/sakura-logcat.txt
+          if-no-files-found: warn
+          retention-days: 14
