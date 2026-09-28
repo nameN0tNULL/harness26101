@@ -1,0 +1,44 @@
+name: Sakura Mate8 Lite Windows Build
+
+on:
+  push:
+    branches:
+      - sakura-mate8-lite
+    paths:
+      - 'sakura-mate8-lite/project/**'
+      - '.github/workflows/sakura-mate8-lite-windows.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        working-directory: sakura-mate8-lite/project
+        shell: pwsh
+        run: |
+          gradle --no-daemon :app:assembleDebug --stacktrace
+          Copy-Item app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/SakuraMate8Lite-Android7-v0.3.2.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SakuraMate8Lite-Android7-v0.3.2
+          path: sakura-mate8-lite/project/app/build/outputs/apk/debug/SakuraMate8Lite-Android7-v0.3.2.apk
+          if-no-files-found: error
+          retention-days: 14
