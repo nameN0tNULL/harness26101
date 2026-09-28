@@ -44,6 +44,8 @@ public class SakuraOverlayService extends Service {
     private static final int AUTO_FP_ROWS = 24;
     private static final int AUTO_PIXEL_DIFF = 18;
     private static final float AUTO_CHANGED_RATIO = 0.025f;
+    private static final long AUTO_STABILITY_DELAY_MS = 250L;
+    private static final long AUTO_FAILURE_BACKOFF_MS = 10000L;
 
     private WindowManager wm;
     private TextView translateButton;
@@ -86,6 +88,7 @@ public class SakuraOverlayService extends Service {
     // Automatic mode is gated locally. Unchanged frames never leave the phone.
     private int[] lastAutoFingerprint;
     private int[] pendingAutoFingerprint;
+    private long autoBackoffUntil;
     private String lastDisplayedText = "";
 
     private SharedPreferences prefs;
@@ -106,7 +109,8 @@ public class SakuraOverlayService extends Service {
                 if (prefs.getBoolean("auto_translate", false)
                         && !busy
                         && selectionView == null
-                        && projection != null) {
+                        && projection != null
+                        && System.currentTimeMillis() >= autoBackoffUntil) {
                     requestCapture(true, false);
                 }
                 if (main != null) main.postDelayed(this, AUTO_INTERVAL_MS);
@@ -550,8 +554,57 @@ public class SakuraOverlayService extends Service {
 
             pendingAutoFingerprint = fingerprint;
 
-            // Only after a meaningful local change do we hide intersecting overlays and
-            // capture a clean frame that is allowed to leave the phone.
+            // Debounce locally. A second phone-only frame must be stable before any
+            // screenshot is allowed to reach the backend. This filters transitions and
+            // animated backgrounds that would otherwise create needless traffic.
+            capture.postDelayed(new Runnable() {
+                @Override public void run() {
+                    captureAutoStabilityFrame(0);
+                }
+            }, AUTO_STABILITY_DELAY_MS);
+        } catch (final Exception e) {
+            main.post(new Runnable() {
+                @Override public void run() {
+                    finishBusy();
+                    handleFailure("截图失败：" + safe(e), true);
+                }
+            });
+        } finally {
+            if (image != null) image.close();
+        }
+    }
+
+    private void captureAutoStabilityFrame(final int attempt) {
+        Image image = null;
+        try {
+            if (reader == null) throw new Exception("截图设备未就绪");
+            image = reader.acquireLatestImage();
+            if (image == null) {
+                if (attempt < 8) {
+                    capture.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            captureAutoStabilityFrame(attempt + 1);
+                        }
+                    }, 50L);
+                    return;
+                }
+                throw new Exception("没有取得稳定画面");
+            }
+
+            int[] second = fingerprintFromImage(image);
+            if (pendingAutoFingerprint == null
+                    || fingerprintChanged(pendingAutoFingerprint, second)) {
+                pendingAutoFingerprint = null;
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        finishBusy();
+                    }
+                });
+                return;
+            }
+
+            pendingAutoFingerprint = second;
+
             main.post(new Runnable() {
                 @Override public void run() {
                     boolean hidden = hideAutoIntersections();
@@ -574,6 +627,7 @@ public class SakuraOverlayService extends Service {
         } catch (final Exception e) {
             main.post(new Runnable() {
                 @Override public void run() {
+                    pendingAutoFingerprint = null;
                     finishBusy();
                     handleFailure("截图失败：" + safe(e), true);
                 }
@@ -890,6 +944,7 @@ public class SakuraOverlayService extends Service {
                         lastAutoFingerprint = cleanFingerprint;
                     }
                     pendingAutoFingerprint = null;
+                    autoBackoffUntil = 0L;
                     finishBusy();
                     if (translated.changed) {
                         showResult(translated);
@@ -910,6 +965,9 @@ public class SakuraOverlayService extends Service {
         // Use the same styled translation overlay for failures/timeouts.
         // System Toasts tend to sit on top of the game's subtitle area.
         pendingAutoFingerprint = null;
+        if (autoMode) {
+            autoBackoffUntil = System.currentTimeMillis() + AUTO_FAILURE_BACKOFF_MS;
+        }
         showResultText(text);
     }
 
