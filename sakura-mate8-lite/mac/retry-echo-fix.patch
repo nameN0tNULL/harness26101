@@ -1,0 +1,117 @@
+--- Sources/SakuraVisionBridge.swift
++++ Sources/SakuraVisionBridge.swift
+@@ -57,3 +57,3 @@
+             historyMaxEntries: max(1, min(12, Int(string("HISTORY_MAX_ENTRIES", "6")) ?? 6)),
+-            promptVersion: string("PROMPT_VERSION", "sakura-v3.7-mw-phase-a-001")
++            promptVersion: string("PROMPT_VERSION", "sakura-v3.7-mw-phase-a-002")
+         )
+@@ -282,2 +282,16 @@
+ 
++        let promptEchoMarkers = [
++            "【格式校正要求】",
++            "上一次输出未能严格保持原文结构",
++            "请重新翻译当前 [Input]",
++            "必须逐行对应，不得合并、拆分、漏译或增加行",
++            "控制符和占位符必须逐字原样保留",
++            "[History]",
++            "[Glossary]",
++            "[Input]"
++        ]
++        if promptEchoMarkers.contains(where: { trimmed.contains($0) }) {
++            errors.append("PROMPT_ECHO_DETECTED")
++        }
++
+         let sourceLineCount = max(1, sourceUnits.count)
+@@ -380,7 +394,35 @@
+                     switch second {
+-                    case .failure(let error):
+-                        completion(.failure(error))
++                    case .failure:
++                        completion(.success(TranslationOutput(
++                            text: firstText,
++                            retries: 1,
++                            validation: firstValidation
++                        )))
+                     case .success(let secondText):
+                         let secondValidation = self.validator.validate(sourceUnits: units, output: secondText)
+-                        completion(.success(TranslationOutput(text: secondText, retries: 1, validation: secondValidation)))
++
++                        if secondValidation.ok {
++                            completion(.success(TranslationOutput(
++                                text: secondText,
++                                retries: 1,
++                                validation: secondValidation
++                            )))
++                            return
++                        }
++
++                        let firstScore = self.validationPenalty(firstValidation)
++                        let secondScore = self.validationPenalty(secondValidation)
++                        if secondScore < firstScore {
++                            completion(.success(TranslationOutput(
++                                text: secondText,
++                                retries: 1,
++                                validation: secondValidation
++                            )))
++                        } else {
++                            completion(.success(TranslationOutput(
++                                text: firstText,
++                                retries: 1,
++                                validation: firstValidation
++                            )))
++                        }
+                     }
+@@ -391,2 +433,17 @@
+ 
++    private func validationPenalty(_ validation: ValidationResult) -> Int {
++        var score = 0
++        for error in validation.errors {
++            switch error {
++            case "EMPTY_OUTPUT": score += 1000
++            case "PROMPT_ECHO_DETECTED": score += 900
++            case "META_OUTPUT_DETECTED": score += 500
++            case "LINE_COUNT_MISMATCH": score += 120
++            default: score += 100
++            }
++        }
++        score += validation.warnings.count * 20
++        return score
++    }
++
+     private func callModel(
+@@ -486,3 +543,14 @@
+ 
+-        var prompt = """
++        let strictBlock = strictRetry ? """
++【格式校正要求】
++上一次输出未能严格保持原文结构或仍可能包含未翻译文本。
++下面只有 [Input] 区块中的日文属于待翻译正文。
++本校正要求不是待翻译内容，绝对不要复述、翻译或输出本段文字。
++必须逐行对应，不得合并、拆分、漏译或增加行。
++控制符和占位符必须逐字原样保留。
++只输出 [Input] 对应的最终中文译文正文。
++
++""" : ""
++
++        return """
+ [History]
+@@ -497,18 +565,5 @@
+ 
+-[Input]
++\(strictBlock)[Input]
+ \(units.joined(separator: "\n"))
+ """
+-
+-        if strictRetry {
+-            prompt += """
+-
+-【格式校正要求】
+-上一次输出未能严格保持原文结构或仍可能包含未翻译文本。
+-请重新翻译当前 [Input]。
+-必须逐行对应，不得合并、拆分、漏译或增加行。
+-控制符和占位符必须逐字原样保留。
+-只输出译文正文。
+-"""
+-        }
+-        return prompt
+     }
