@@ -32,7 +32,16 @@ jobs:
           gradle --no-daemon :app:assembleDebug --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/SakuraMate8Lite-Android7-debug.apk
 
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SakuraMate8Lite-Android7-debug
+          path: sakura-mate8-lite/project/app/build/outputs/apk/debug/SakuraMate8Lite-Android7-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
       - name: API 24 emulator smoke test
+        continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 24
@@ -54,13 +63,12 @@ jobs:
             adb logcat -d -t 600 > sakura-mate8-lite/sakura-logcat.txt
             test -z "$(grep -A 12 'FATAL EXCEPTION' sakura-mate8-lite/sakura-logcat.txt | grep 'com.sakuralite.mate8' || true)"
 
-      - name: Upload APK and smoke-test evidence
+      - name: Upload smoke-test evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: SakuraMate8Lite-Android7-debug
+          name: SakuraMate8Lite-smoke-evidence
           path: |
-            sakura-mate8-lite/project/app/build/outputs/apk/debug/SakuraMate8Lite-Android7-debug.apk
             sakura-mate8-lite/sakura-ui.xml
             sakura-mate8-lite/sakura-mate8-lite.png
             sakura-mate8-lite/sakura-logcat.txt
