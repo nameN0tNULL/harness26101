@@ -12,14 +12,15 @@ Mate 8 截图裁剪 -> macOS Vision OCR -> Sakura v3.7 Translation Middleware ->
 - POST /reset-context 清空当前会话上下文
 - 自动模式先 OCR 比较文本，未变化不调用 Sakura
 - /translate-image 返回 changed / ocr_text / translation / meta
+- Phase A.002：严格重试要求放到 [Input] 之前，并检测 PROMPT_ECHO；两次均未完全通过时选择更可信的结果，不再无条件返回第二次结果
 
 ## 启动
 
-\`\`\`bash
+```bash
 cp .env.example .env
 ./build.sh
 ./run.sh
-\`\`\`
+```
 
 ## 自动模式请求头
 
