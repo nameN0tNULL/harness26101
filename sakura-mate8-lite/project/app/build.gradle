@@ -10,8 +10,8 @@ android {
         applicationId 'com.sakuralite.mate8'
         minSdk 24
         targetSdk 28
-        versionCode 4
-        versionName '0.3.1'
+        versionCode 5
+        versionName '0.3.2'
     }
 
     buildTypes {

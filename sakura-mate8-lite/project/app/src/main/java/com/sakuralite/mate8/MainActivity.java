@@ -271,7 +271,7 @@ public class MainActivity extends Activity {
         root.addView(status);
 
         root.addView(text(
-                "自动翻译模式会每 2 秒上传一次已框选的小图到局域网 Bridge 做 Vision OCR；OCR 文本未变化时不会调用 Sakura。建议把中文悬浮框拖到 OCR 框外，避免遮住原文。",
+                "自动翻译模式每 2 秒先在手机本地比较框选区域的图像指纹；画面没有明显变化时不会访问 Bridge。只有本地检测到变化后，才抓取干净截图发送后端。建议把中文悬浮框拖到 OCR 框外，检测最稳定。",
                 13, Color.GRAY));
 
         setContentView(scroll);

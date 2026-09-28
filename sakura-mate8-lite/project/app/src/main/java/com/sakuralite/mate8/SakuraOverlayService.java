@@ -40,6 +40,10 @@ public class SakuraOverlayService extends Service {
     private static final int NOTIFY_ID = 808;
     private static final String CHANNEL_ID = "sakura_mate8_lite";
     private static final long AUTO_INTERVAL_MS = 2000L;
+    private static final int AUTO_FP_COLS = 64;
+    private static final int AUTO_FP_ROWS = 24;
+    private static final int AUTO_PIXEL_DIFF = 18;
+    private static final float AUTO_CHANGED_RATIO = 0.025f;
 
     private WindowManager wm;
     private TextView translateButton;
@@ -78,7 +82,11 @@ public class SakuraOverlayService extends Service {
     private int oldSelectVisibility;
     private int oldRetryVisibility;
     private int oldResultVisibility;
-    private long lastAutoErrorAt;
+
+    // Automatic mode is gated locally. Unchanged frames never leave the phone.
+    private int[] lastAutoFingerprint;
+    private int[] pendingAutoFingerprint;
+    private String lastDisplayedText = "";
 
     private SharedPreferences prefs;
 
@@ -360,6 +368,8 @@ public class SakuraOverlayService extends Service {
                                 .putFloat(key + "crop_right", r)
                                 .putFloat(key + "crop_bottom", b)
                                 .apply();
+                        lastAutoFingerprint = null;
+                        pendingAutoFingerprint = null;
                         hideSelectionOverlay();
                         toast((isLandscape(dm) ? "横屏" : "竖屏") + "识别区域已保存");
                     }
@@ -479,6 +489,20 @@ public class SakuraOverlayService extends Service {
         oldRetryVisibility = retryButton == null ? View.GONE : retryButton.getVisibility();
         oldResultVisibility = resultView == null ? View.GONE : resultView.getVisibility();
 
+        if (autoMode && !forceRetranslate) {
+            // First capture is a phone-only probe. Do not hide overlays and do not use network.
+            capture.postDelayed(new Runnable() {
+                @Override public void run() {
+                    captureAutoProbeFrame(0);
+                }
+            }, 40L);
+            return;
+        }
+
+        startCleanCapture(false);
+    }
+
+    private void startCleanCapture(boolean autoMode) {
         boolean hidden = autoMode ? hideAutoIntersections() : hideEverythingForCapture();
         long discardDelay = hidden ? 100L : 40L;
         long captureDelay = hidden ? 190L : 100L;
@@ -494,6 +518,69 @@ public class SakuraOverlayService extends Service {
                 captureFrame(0);
             }
         }, captureDelay);
+    }
+
+    private void captureAutoProbeFrame(final int attempt) {
+        Image image = null;
+        try {
+            if (reader == null) throw new Exception("截图设备未就绪");
+            image = reader.acquireLatestImage();
+            if (image == null) {
+                if (attempt < 10) {
+                    capture.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            captureAutoProbeFrame(attempt + 1);
+                        }
+                    }, 50L);
+                    return;
+                }
+                throw new Exception("没有取得新画面");
+            }
+
+            int[] fingerprint = fingerprintFromImage(image);
+            if (lastAutoFingerprint != null && !fingerprintChanged(lastAutoFingerprint, fingerprint)) {
+                pendingAutoFingerprint = null;
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        finishBusy();
+                    }
+                });
+                return;
+            }
+
+            pendingAutoFingerprint = fingerprint;
+
+            // Only after a meaningful local change do we hide intersecting overlays and
+            // capture a clean frame that is allowed to leave the phone.
+            main.post(new Runnable() {
+                @Override public void run() {
+                    boolean hidden = hideAutoIntersections();
+                    long discardDelay = hidden ? 100L : 40L;
+                    long captureDelay = hidden ? 190L : 100L;
+
+                    capture.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            discardFrame();
+                        }
+                    }, discardDelay);
+
+                    capture.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            captureFrame(0);
+                        }
+                    }, captureDelay);
+                }
+            });
+        } catch (final Exception e) {
+            main.post(new Runnable() {
+                @Override public void run() {
+                    finishBusy();
+                    handleFailure("截图失败：" + safe(e), true);
+                }
+            });
+        } finally {
+            if (image != null) image.close();
+        }
     }
 
     private boolean hideEverythingForCapture() {
@@ -613,6 +700,7 @@ public class SakuraOverlayService extends Service {
             final byte[] jpeg = toJpeg(image);
             final boolean autoMode = pendingAutoMode;
             final boolean forceRetranslate = pendingForceRetranslate;
+            final int[] cleanFingerprint = fingerprintFromImage(image);
 
             main.post(new Runnable() {
                 @Override public void run() {
@@ -622,7 +710,7 @@ public class SakuraOverlayService extends Service {
 
             network.execute(new Runnable() {
                 @Override public void run() {
-                    send(jpeg, autoMode, forceRetranslate);
+                    send(jpeg, autoMode, forceRetranslate, cleanFingerprint);
                 }
             });
         } catch (final Exception e) {
@@ -637,6 +725,93 @@ public class SakuraOverlayService extends Service {
         } finally {
             if (image != null) image.close();
         }
+    }
+
+    private int[] fingerprintFromImage(Image image) {
+        int width = image.getWidth();
+        int height = image.getHeight();
+        Image.Plane plane = image.getPlanes()[0];
+        ByteBuffer buffer = plane.getBuffer().duplicate();
+        int pixelStride = plane.getPixelStride();
+        int rowStride = plane.getRowStride();
+        Rect cropRect = currentCropRect();
+
+        int[] fp = new int[AUTO_FP_COLS * AUTO_FP_ROWS];
+        Rect[] masks = visibleOverlayRects();
+
+        for (int gy = 0; gy < AUTO_FP_ROWS; gy++) {
+            int y = cropRect.top + ((gy * 2 + 1) * cropRect.height()) / (AUTO_FP_ROWS * 2);
+            y = clamp(y, 0, height - 1);
+
+            for (int gx = 0; gx < AUTO_FP_COLS; gx++) {
+                int x = cropRect.left + ((gx * 2 + 1) * cropRect.width()) / (AUTO_FP_COLS * 2);
+                x = clamp(x, 0, width - 1);
+                int index = gy * AUTO_FP_COLS + gx;
+
+                if (isMaskedPoint(x, y, masks)) {
+                    fp[index] = -1;
+                    continue;
+                }
+
+                int offset = y * rowStride + x * pixelStride;
+                if (offset < 0 || offset + 2 >= buffer.limit()) {
+                    fp[index] = -1;
+                    continue;
+                }
+
+                int r = buffer.get(offset) & 0xFF;
+                int g = buffer.get(offset + 1) & 0xFF;
+                int b = buffer.get(offset + 2) & 0xFF;
+                fp[index] = (r * 77 + g * 150 + b * 29) >> 8;
+            }
+        }
+        return fp;
+    }
+
+    private Rect[] visibleOverlayRects() {
+        Rect[] masks = new Rect[4];
+        masks[0] = visibleOverlayRect(translateButton, translateParams);
+        masks[1] = visibleOverlayRect(selectButton, selectParams);
+        masks[2] = visibleOverlayRect(retryButton, retryParams);
+        masks[3] = visibleOverlayRect(resultView, resultParams);
+        return masks;
+    }
+
+    private Rect visibleOverlayRect(View view, WindowManager.LayoutParams params) {
+        if (view == null || params == null || view.getVisibility() != View.VISIBLE) return null;
+        return overlayRect(view, params);
+    }
+
+    private boolean isMaskedPoint(int x, int y, Rect[] masks) {
+        for (Rect mask : masks) {
+            if (mask != null && mask.contains(x, y)) return true;
+        }
+        return false;
+    }
+
+    private boolean fingerprintChanged(int[] previous, int[] current) {
+        if (previous == null || current == null || previous.length != current.length) return true;
+
+        int comparable = 0;
+        int changed = 0;
+        long totalDiff = 0;
+
+        for (int i = 0; i < previous.length; i++) {
+            int a = previous[i];
+            int b = current[i];
+            if (a < 0 || b < 0) continue;
+
+            comparable++;
+            int diff = Math.abs(a - b);
+            totalDiff += diff;
+            if (diff >= AUTO_PIXEL_DIFF) changed++;
+        }
+
+        if (comparable < 80) return true;
+
+        float changedRatio = changed / (float) comparable;
+        float averageDiff = totalDiff / (float) comparable;
+        return changedRatio >= AUTO_CHANGED_RATIO || averageDiff >= 5.0f;
     }
 
     private byte[] toJpeg(Image image) throws Exception {
@@ -688,7 +863,8 @@ public class SakuraOverlayService extends Service {
         return Math.max(min, Math.min(max, value));
     }
 
-    private void send(byte[] jpeg, final boolean autoMode, final boolean forceRetranslate) {
+    private void send(byte[] jpeg, final boolean autoMode, final boolean forceRetranslate,
+                      final int[] cleanFingerprint) {
         try {
             String gameId = prefs.getString("game_id", "default");
             String sessionId = prefs.getString("session_id", "default");
@@ -708,6 +884,12 @@ public class SakuraOverlayService extends Service {
 
             main.post(new Runnable() {
                 @Override public void run() {
+                    if (pendingAutoFingerprint != null) {
+                        lastAutoFingerprint = pendingAutoFingerprint;
+                    } else if (cleanFingerprint != null) {
+                        lastAutoFingerprint = cleanFingerprint;
+                    }
+                    pendingAutoFingerprint = null;
                     finishBusy();
                     if (translated.changed) {
                         showResult(translated);
@@ -725,15 +907,10 @@ public class SakuraOverlayService extends Service {
     }
 
     private void handleFailure(String text, boolean autoMode) {
-        if (!autoMode) {
-            showResultText(text);
-            return;
-        }
-        long now = System.currentTimeMillis();
-        if (now - lastAutoErrorAt > 30000L) {
-            lastAutoErrorAt = now;
-            toast(text);
-        }
+        // Use the same styled translation overlay for failures/timeouts.
+        // System Toasts tend to sit on top of the game's subtitle area.
+        pendingAutoFingerprint = null;
+        showResultText(text);
     }
 
     private void finishBusy() {
@@ -759,6 +936,11 @@ public class SakuraOverlayService extends Service {
                     .replaceAll("\\s+", " ").trim();
         }
 
+        if (displayText.equals(lastDisplayedText) && resultView.getVisibility() == View.VISIBLE) {
+            return;
+        }
+
+        lastDisplayedText = displayText;
         resultView.setText(displayText);
         resultView.setVisibility(View.VISIBLE);
     }
@@ -767,7 +949,14 @@ public class SakuraOverlayService extends Service {
         if (resultView == null) return;
         applyTranslationStyle();
         applyTranslationPosition();
-        resultView.setText(text);
+
+        String displayText = text == null ? "" : text.trim();
+        if (displayText.equals(lastDisplayedText) && resultView.getVisibility() == View.VISIBLE) {
+            return;
+        }
+
+        lastDisplayedText = displayText;
+        resultView.setText(displayText);
         resultView.setVisibility(View.VISIBLE);
     }
 
