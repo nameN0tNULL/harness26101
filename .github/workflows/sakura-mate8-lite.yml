@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - sakura-mate8-lite
+    paths:
+      - 'sakura-mate8-lite/project/**'
+      - '.github/workflows/sakura-mate8-lite.yml'
   workflow_dispatch:
 
 jobs:
