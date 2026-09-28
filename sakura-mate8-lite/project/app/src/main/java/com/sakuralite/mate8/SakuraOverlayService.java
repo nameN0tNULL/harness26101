@@ -10,6 +10,7 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -38,13 +39,16 @@ import java.util.concurrent.Executors;
 public class SakuraOverlayService extends Service {
     private static final int NOTIFY_ID = 808;
     private static final String CHANNEL_ID = "sakura_mate8_lite";
+    private static final long AUTO_INTERVAL_MS = 2000L;
 
     private WindowManager wm;
     private TextView translateButton;
     private TextView selectButton;
+    private TextView retryButton;
     private TextView resultView;
     private WindowManager.LayoutParams translateParams;
     private WindowManager.LayoutParams selectParams;
+    private WindowManager.LayoutParams retryParams;
     private WindowManager.LayoutParams resultParams;
 
     private SelectionOverlayView selectionView;
@@ -61,11 +65,20 @@ public class SakuraOverlayService extends Service {
     private Handler capture;
     private Handler main;
     private ExecutorService network;
+    private Runnable autoRunnable;
 
     private String endpoint;
     private String secret;
     private float fallbackCropRatio = 0.55f;
     private volatile boolean busy;
+
+    private boolean pendingAutoMode;
+    private boolean pendingForceRetranslate;
+    private int oldTranslateVisibility;
+    private int oldSelectVisibility;
+    private int oldRetryVisibility;
+    private int oldResultVisibility;
+    private long lastAutoErrorAt;
 
     private SharedPreferences prefs;
 
@@ -79,6 +92,18 @@ public class SakuraOverlayService extends Service {
         capture = new Handler(captureThread.getLooper());
         network = Executors.newSingleThreadExecutor();
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+
+        autoRunnable = new Runnable() {
+            @Override public void run() {
+                if (prefs.getBoolean("auto_translate", false)
+                        && !busy
+                        && selectionView == null
+                        && projection != null) {
+                    requestCapture(true, false);
+                }
+                if (main != null) main.postDelayed(this, AUTO_INTERVAL_MS);
+            }
+        };
     }
 
     @Override
@@ -113,10 +138,15 @@ public class SakuraOverlayService extends Service {
 
         createOverlays();
         ensureCaptureSurface(true);
+        main.removeCallbacks(autoRunnable);
+        main.postDelayed(autoRunnable, 800L);
         return START_STICKY;
     }
 
     private Notification notification() {
+        String mode = prefs != null && prefs.getBoolean("auto_translate", false)
+                ? "自动翻译运行中"
+                : "悬浮翻译运行中";
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) {
@@ -126,7 +156,7 @@ public class SakuraOverlayService extends Service {
             }
             return new Notification.Builder(this, CHANNEL_ID)
                     .setContentTitle("Sakura Mate8 Lite")
-                    .setContentText("悬浮翻译运行中")
+                    .setContentText(mode)
                     .setSmallIcon(android.R.drawable.ic_menu_camera)
                     .setOngoing(true)
                     .build();
@@ -134,7 +164,7 @@ public class SakuraOverlayService extends Service {
 
         return new Notification.Builder(this)
                 .setContentTitle("Sakura Mate8 Lite")
-                .setContentText("悬浮翻译运行中")
+                .setContentText(mode)
                 .setSmallIcon(android.R.drawable.ic_menu_camera)
                 .setOngoing(true)
                 .build();
@@ -152,9 +182,11 @@ public class SakuraOverlayService extends Service {
 
         translateButton = smallButton("译");
         selectButton = smallButton("框");
+        retryButton = smallButton("重");
 
         translateParams = buttonParams(dp(12), dp(220));
         selectParams = buttonParams(dp(12), dp(282));
+        retryParams = buttonParams(dp(12), dp(344));
 
         resultView = new TextView(this);
         resultView.setPadding(dp(14), dp(10), dp(14), dp(10));
@@ -171,13 +203,19 @@ public class SakuraOverlayService extends Service {
 
         translateButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                requestCapture();
+                requestCapture(false, false);
             }
         });
 
         selectButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 showSelectionOverlay();
+            }
+        });
+
+        retryButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                requestCapture(false, true);
             }
         });
 
@@ -220,6 +258,7 @@ public class SakuraOverlayService extends Service {
         try {
             wm.addView(translateButton, translateParams);
             wm.addView(selectButton, selectParams);
+            wm.addView(retryButton, retryParams);
             wm.addView(resultView, resultParams);
             applyTranslationPosition();
         } catch (Exception e) {
@@ -309,11 +348,11 @@ public class SakuraOverlayService extends Service {
         selectionParams.gravity = Gravity.TOP | Gravity.START;
 
         try {
-            hideCaptureOverlays();
+            hideAllOverlays();
             wm.addView(selectionView, selectionParams);
         } catch (Exception e) {
             selectionView = null;
-            restoreButtons();
+            restoreControls();
             toast("无法进入框选模式：" + safe(e));
         }
     }
@@ -323,17 +362,19 @@ public class SakuraOverlayService extends Service {
             try { wm.removeView(selectionView); } catch (Exception ignored) {}
             selectionView = null;
         }
-        restoreButtons();
+        restoreControls();
     }
 
-    private void restoreButtons() {
+    private void restoreControls() {
         if (translateButton != null) translateButton.setVisibility(View.VISIBLE);
         if (selectButton != null) selectButton.setVisibility(View.VISIBLE);
+        if (retryButton != null) retryButton.setVisibility(View.VISIBLE);
     }
 
-    private void hideCaptureOverlays() {
+    private void hideAllOverlays() {
         if (translateButton != null) translateButton.setVisibility(View.INVISIBLE);
         if (selectButton != null) selectButton.setVisibility(View.INVISIBLE);
+        if (retryButton != null) retryButton.setVisibility(View.INVISIBLE);
         if (resultView != null) resultView.setVisibility(View.GONE);
     }
 
@@ -386,29 +427,126 @@ public class SakuraOverlayService extends Service {
         applyTranslationPosition();
     }
 
-    private void requestCapture() {
+    private void requestCapture(boolean autoMode, boolean forceRetranslate) {
         if (busy || selectionView != null) return;
 
         ensureCaptureSurface(false);
         if (reader == null) {
-            showResult("截图失败：屏幕捕获未就绪");
+            if (!autoMode) showResultText("截图失败：屏幕捕获未就绪");
             return;
         }
 
         busy = true;
-        hideCaptureOverlays();
+        pendingAutoMode = autoMode;
+        pendingForceRetranslate = forceRetranslate;
+
+        oldTranslateVisibility = translateButton == null ? View.GONE : translateButton.getVisibility();
+        oldSelectVisibility = selectButton == null ? View.GONE : selectButton.getVisibility();
+        oldRetryVisibility = retryButton == null ? View.GONE : retryButton.getVisibility();
+        oldResultVisibility = resultView == null ? View.GONE : resultView.getVisibility();
+
+        boolean hidden = autoMode ? hideAutoIntersections() : hideEverythingForCapture();
+        long discardDelay = hidden ? 100L : 40L;
+        long captureDelay = hidden ? 190L : 100L;
 
         capture.postDelayed(new Runnable() {
             @Override public void run() {
                 discardFrame();
             }
-        }, 120);
+        }, discardDelay);
 
         capture.postDelayed(new Runnable() {
             @Override public void run() {
                 captureFrame(0);
             }
-        }, 300);
+        }, captureDelay);
+    }
+
+    private boolean hideEverythingForCapture() {
+        boolean hidden = false;
+        if (translateButton != null && translateButton.getVisibility() == View.VISIBLE) {
+            translateButton.setVisibility(View.INVISIBLE); hidden = true;
+        }
+        if (selectButton != null && selectButton.getVisibility() == View.VISIBLE) {
+            selectButton.setVisibility(View.INVISIBLE); hidden = true;
+        }
+        if (retryButton != null && retryButton.getVisibility() == View.VISIBLE) {
+            retryButton.setVisibility(View.INVISIBLE); hidden = true;
+        }
+        if (resultView != null && resultView.getVisibility() == View.VISIBLE) {
+            resultView.setVisibility(View.INVISIBLE); hidden = true;
+        }
+        return hidden;
+    }
+
+    private boolean hideAutoIntersections() {
+        Rect crop = currentCropRect();
+        boolean hidden = false;
+
+        if (translateButton != null && translateButton.getVisibility() == View.VISIBLE
+                && Rect.intersects(crop, overlayRect(translateButton, translateParams))) {
+            translateButton.setVisibility(View.INVISIBLE); hidden = true;
+        }
+        if (selectButton != null && selectButton.getVisibility() == View.VISIBLE
+                && Rect.intersects(crop, overlayRect(selectButton, selectParams))) {
+            selectButton.setVisibility(View.INVISIBLE); hidden = true;
+        }
+        if (retryButton != null && retryButton.getVisibility() == View.VISIBLE
+                && Rect.intersects(crop, overlayRect(retryButton, retryParams))) {
+            retryButton.setVisibility(View.INVISIBLE); hidden = true;
+        }
+        if (resultView != null && resultView.getVisibility() == View.VISIBLE
+                && Rect.intersects(crop, overlayRect(resultView, resultParams))) {
+            resultView.setVisibility(View.INVISIBLE); hidden = true;
+        }
+        return hidden;
+    }
+
+    private Rect currentCropRect() {
+        DisplayMetrics dm = currentMetrics();
+        String key = orientationPrefix(dm);
+        int left = clamp(Math.round(prefs.getFloat(key + "crop_left", 0f) * dm.widthPixels), 0, dm.widthPixels - 1);
+        int top = clamp(Math.round(prefs.getFloat(key + "crop_top", 1f - fallbackCropRatio) * dm.heightPixels), 0, dm.heightPixels - 1);
+        int right = clamp(Math.round(prefs.getFloat(key + "crop_right", 1f) * dm.widthPixels), left + 1, dm.widthPixels);
+        int bottom = clamp(Math.round(prefs.getFloat(key + "crop_bottom", 1f) * dm.heightPixels), top + 1, dm.heightPixels);
+        return new Rect(left, top, right, bottom);
+    }
+
+    private Rect overlayRect(View view, WindowManager.LayoutParams params) {
+        DisplayMetrics dm = currentMetrics();
+        int width = params.width > 0 ? params.width : Math.max(view.getWidth(), dp(54));
+        int height = params.height > 0 ? params.height : Math.max(view.getHeight(), dp(72));
+
+        int gravity = Gravity.getAbsoluteGravity(
+                params.gravity,
+                getResources().getConfiguration().getLayoutDirection());
+
+        int left;
+        if ((gravity & Gravity.RIGHT) == Gravity.RIGHT) {
+            left = dm.widthPixels - params.x - width;
+        } else {
+            left = params.x;
+        }
+
+        int top;
+        if ((gravity & Gravity.BOTTOM) == Gravity.BOTTOM) {
+            top = dm.heightPixels - params.y - height;
+        } else {
+            top = params.y;
+        }
+
+        return new Rect(left, top, left + width, top + height);
+    }
+
+    private void restoreAfterCapture() {
+        if (translateButton != null) translateButton.setVisibility(oldTranslateVisibility);
+        if (selectButton != null) selectButton.setVisibility(oldSelectVisibility);
+        if (retryButton != null) retryButton.setVisibility(oldRetryVisibility);
+        if (resultView != null) resultView.setVisibility(oldResultVisibility);
+
+        if (!pendingAutoMode && translateButton != null) {
+            translateButton.setText("…");
+        }
     }
 
     private void discardFrame() {
@@ -432,30 +570,34 @@ public class SakuraOverlayService extends Service {
                         @Override public void run() {
                             captureFrame(attempt + 1);
                         }
-                    }, 70);
+                    }, 60);
                     return;
                 }
                 throw new Exception("没有取得新画面");
             }
 
             final byte[] jpeg = toJpeg(image);
+            final boolean autoMode = pendingAutoMode;
+            final boolean forceRetranslate = pendingForceRetranslate;
+
             main.post(new Runnable() {
                 @Override public void run() {
-                    restoreButtons();
-                    translateButton.setText("…");
+                    restoreAfterCapture();
                 }
             });
 
             network.execute(new Runnable() {
                 @Override public void run() {
-                    send(jpeg);
+                    send(jpeg, autoMode, forceRetranslate);
                 }
             });
         } catch (final Exception e) {
+            final boolean autoMode = pendingAutoMode;
             main.post(new Runnable() {
                 @Override public void run() {
+                    restoreAfterCapture();
                     finishBusy();
-                    showResult("截图失败：" + safe(e));
+                    handleFailure("截图失败：" + safe(e), autoMode);
                 }
             });
         } finally {
@@ -512,39 +654,86 @@ public class SakuraOverlayService extends Service {
         return Math.max(min, Math.min(max, value));
     }
 
-    private void send(byte[] jpeg) {
+    private void send(byte[] jpeg, final boolean autoMode, final boolean forceRetranslate) {
         try {
-            final String translated = ApiClient.translateImage(endpoint, secret, jpeg);
+            String gameId = prefs.getString("game_id", "default");
+            String sessionId = prefs.getString("session_id", "default");
+            String sceneId = prefs.getString("scene_id", "default");
+            boolean contextEnabled = prefs.getBoolean("context_enabled", true);
+
+            final ApiClient.TranslationResult translated = ApiClient.translateImage(
+                    endpoint,
+                    secret,
+                    jpeg,
+                    gameId,
+                    sessionId,
+                    sceneId,
+                    contextEnabled,
+                    autoMode,
+                    forceRetranslate);
+
             main.post(new Runnable() {
                 @Override public void run() {
                     finishBusy();
-                    showResult(translated);
+                    if (translated.changed) {
+                        showResult(translated);
+                    }
                 }
             });
         } catch (final Exception e) {
             main.post(new Runnable() {
                 @Override public void run() {
                     finishBusy();
-                    showResult("翻译失败：" + safe(e));
+                    handleFailure("翻译失败：" + safe(e), autoMode);
                 }
             });
         }
     }
 
-    private void finishBusy() {
-        busy = false;
-        if (translateButton != null) {
-            translateButton.setVisibility(View.VISIBLE);
-            translateButton.setText("译");
+    private void handleFailure(String text, boolean autoMode) {
+        if (!autoMode) {
+            showResultText(text);
+            return;
         }
-        if (selectButton != null) selectButton.setVisibility(View.VISIBLE);
+        long now = System.currentTimeMillis();
+        if (now - lastAutoErrorAt > 30000L) {
+            lastAutoErrorAt = now;
+            toast(text);
+        }
     }
 
-    private void showResult(String text) {
+    private void finishBusy() {
+        busy = false;
+        if (translateButton != null) translateButton.setText("译");
+        pendingAutoMode = false;
+        pendingForceRetranslate = false;
+    }
+
+    private void showResult(ApiClient.TranslationResult result) {
         if (resultView == null) return;
         applyTranslationStyle();
         applyTranslationPosition();
-        resultView.setText(processTranslationText(text));
+
+        String translation = processTranslationText(result.translation);
+        String displayText = translation;
+        if (prefs.getBoolean("show_ocr", false) && !result.ocrText.isEmpty()) {
+            displayText = "原文：" + result.ocrText + "\n译文：" + translation;
+        }
+
+        if (prefs.getBoolean("no_wrap", false)) {
+            displayText = displayText.replace('\r', ' ').replace('\n', ' ')
+                    .replaceAll("\\s+", " ").trim();
+        }
+
+        resultView.setText(displayText);
+        resultView.setVisibility(View.VISIBLE);
+    }
+
+    private void showResultText(String text) {
+        if (resultView == null) return;
+        applyTranslationStyle();
+        applyTranslationPosition();
+        resultView.setText(text);
         resultView.setVisibility(View.VISIBLE);
     }
 
@@ -562,7 +751,7 @@ public class SakuraOverlayService extends Service {
         resultView.setBackground(roundRect(withAlpha(background, alphaPercent), dp(10)));
         resultView.setSingleLine(singleLine);
         resultView.setHorizontallyScrolling(singleLine);
-        if (!singleLine) resultView.setMaxLines(8);
+        if (!singleLine) resultView.setMaxLines(10);
     }
 
     private String processTranslationText(String text) {
@@ -673,7 +862,7 @@ public class SakuraOverlayService extends Service {
 
         DisplayMetrics dm = currentMetrics();
         int width = resultParams.width > 0 ? resultParams.width : dp(360);
-        int estimatedHeight = resultView.getHeight() > 0 ? resultView.getHeight() : dp(90);
+        int estimatedHeight = resultView.getHeight() > 0 ? resultView.getHeight() : dp(100);
 
         int maxX = Math.max(0, dm.widthPixels - width);
         int maxY = Math.max(0, dm.heightPixels - Math.min(estimatedHeight, dm.heightPixels / 2));
@@ -704,6 +893,7 @@ public class SakuraOverlayService extends Service {
     }
 
     private void toast(final String text) {
+        if (main == null) return;
         main.post(new Runnable() {
             @Override public void run() {
                 Toast.makeText(SakuraOverlayService.this, text, Toast.LENGTH_LONG).show();
@@ -723,12 +913,14 @@ public class SakuraOverlayService extends Service {
     @Override
     public void onDestroy() {
         busy = false;
+        if (main != null && autoRunnable != null) main.removeCallbacks(autoRunnable);
 
         hideSelectionOverlay();
 
         if (wm != null) {
             try { if (translateButton != null) wm.removeView(translateButton); } catch (Exception ignored) {}
             try { if (selectButton != null) wm.removeView(selectButton); } catch (Exception ignored) {}
+            try { if (retryButton != null) wm.removeView(retryButton); } catch (Exception ignored) {}
             try { if (resultView != null) wm.removeView(resultView); } catch (Exception ignored) {}
         }
 

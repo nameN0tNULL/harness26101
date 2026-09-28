@@ -21,6 +21,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.UUID;
+
 public class MainActivity extends Activity {
     private static final int REQ_OVERLAY = 1001;
     private static final int REQ_CAPTURE = 1002;
@@ -28,20 +30,32 @@ public class MainActivity extends Activity {
     private EditText endpoint;
     private EditText secret;
     private EditText crop;
+    private EditText gameId;
+    private EditText sceneId;
     private EditText fontSize;
     private EditText textColor;
     private EditText bgColor;
     private EditText bgAlpha;
+    private CheckBox contextEnabled;
+    private CheckBox showOcr;
+    private CheckBox autoTranslate;
     private CheckBox noWrap;
     private CheckBox chineseOnly;
+    private TextView sessionView;
     private TextView preview;
     private TextView status;
     private SharedPreferences prefs;
+    private String sessionId;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("sakura_lite", MODE_PRIVATE);
+        sessionId = prefs.getString("session_id", "");
+        if (sessionId == null || sessionId.trim().isEmpty()) {
+            sessionId = UUID.randomUUID().toString();
+            prefs.edit().putString("session_id", sessionId).apply();
+        }
         buildUi();
     }
 
@@ -52,11 +66,10 @@ public class MainActivity extends Activity {
         root.setPadding(dp(18), dp(18), dp(18), dp(18));
         scroll.addView(root);
 
-        TextView title = text("Sakura Mate8 Lite", 24, Color.BLACK);
-        root.addView(title);
+        root.addView(text("Sakura Mate8 Lite", 24, Color.BLACK));
 
         TextView intro = text(
-                "Android 7 / 无 Google 服务。支持横竖屏独立选区、翻译框自由拖动；OCR 与翻译在 Mac mini 后端完成。",
+                "Android 7 / 无 Google 服务。Mate 8 负责框选、截图和悬浮显示；Mac Bridge 负责 Vision OCR、Sakura v3.7 上下文翻译和质量校验。",
                 15, Color.DKGRAY);
         intro.setPadding(0, dp(8), 0, dp(12));
         root.addView(intro);
@@ -85,6 +98,61 @@ public class MainActivity extends Activity {
             }
         });
         root.addView(test, full());
+
+        TextView qualityTitle = text("翻译质量 / 上下文", 18, Color.BLACK);
+        qualityTitle.setPadding(0, dp(18), 0, dp(4));
+        root.addView(qualityTitle);
+
+        root.addView(label("游戏 ID（不同游戏建议不同名称）"));
+        gameId = new EditText(this);
+        gameId.setSingleLine(true);
+        gameId.setText(prefs.getString("game_id", "default"));
+        root.addView(gameId, full());
+
+        root.addView(label("场景 ID（可用章节/路线名，默认 default）"));
+        sceneId = new EditText(this);
+        sceneId.setSingleLine(true);
+        sceneId.setText(prefs.getString("scene_id", "default"));
+        root.addView(sceneId, full());
+
+        sessionView = text("会话 ID：" + sessionId, 12, Color.GRAY);
+        sessionView.setPadding(0, dp(6), 0, dp(4));
+        root.addView(sessionView);
+
+        contextEnabled = new CheckBox(this);
+        contextEnabled.setText("启用连续上下文（使用最近译文 History）");
+        contextEnabled.setChecked(prefs.getBoolean("context_enabled", true));
+        root.addView(contextEnabled, full());
+
+        showOcr = new CheckBox(this);
+        showOcr.setText("悬浮框同时显示 OCR 日文原文（调试用）");
+        showOcr.setChecked(prefs.getBoolean("show_ocr", false));
+        root.addView(showOcr, full());
+
+        autoTranslate = new CheckBox(this);
+        autoTranslate.setText("自动翻译：每 2 秒 OCR 检查一次，文本变化才调用 Sakura");
+        autoTranslate.setChecked(prefs.getBoolean("auto_translate", false));
+        root.addView(autoTranslate, full());
+
+        Button clearContext = new Button(this);
+        clearContext.setText("清空当前后端上下文");
+        clearContext.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                savePrefs();
+                resetBackendContext(false);
+            }
+        });
+        root.addView(clearContext, full());
+
+        Button newSession = new Button(this);
+        newSession.setText("新建会话并清空上下文");
+        newSession.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                savePrefs();
+                resetBackendContext(true);
+            }
+        });
+        root.addView(newSession, full());
 
         root.addView(label("屏幕底部识别比例（0.35 - 1.0；未框选时使用）"));
         crop = new EditText(this);
@@ -136,7 +204,6 @@ public class MainActivity extends Activity {
         preview = new TextView(this);
         preview.setText("译文样式预览：今天只有我们两个人呢……");
         preview.setPadding(dp(14), dp(10), dp(14), dp(10));
-        preview.setPadding(dp(14), dp(10), dp(14), dp(10));
         LinearLayout.LayoutParams previewParams = full();
         previewParams.setMargins(0, dp(8), 0, dp(8));
         root.addView(preview, previewParams);
@@ -186,10 +253,9 @@ public class MainActivity extends Activity {
         status.setPadding(0, dp(14), 0, dp(8));
         root.addView(status);
 
-        TextView privacy = text(
-                "隐私：截图只发送到你填写的局域网地址。不要把 Bridge 端口映射到公网。",
-                13, Color.GRAY);
-        root.addView(privacy);
+        root.addView(text(
+                "自动翻译模式会每 2 秒上传一次已框选的小图到局域网 Bridge 做 Vision OCR；OCR 文本未变化时不会调用 Sakura。建议把中文悬浮框拖到 OCR 框外，避免遮住原文。",
+                13, Color.GRAY));
 
         setContentView(scroll);
         applyPreview();
@@ -226,6 +292,42 @@ public class MainActivity extends Activity {
         }, "BridgeHealthTest").start();
     }
 
+    private void resetBackendContext(final boolean createNewSession) {
+        final String oldSession = sessionId;
+        final String e = endpoint.getText().toString().trim();
+        final String s = secret.getText().toString();
+        final String g = normalizedId(gameId.getText().toString(), "default");
+        final String scene = normalizedId(sceneId.getText().toString(), "default");
+        setStatus("正在清空后端上下文…");
+
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    ApiClient.resetContext(e, s, g, oldSession, scene);
+                    if (createNewSession) {
+                        sessionId = UUID.randomUUID().toString();
+                        prefs.edit().putString("session_id", sessionId).apply();
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            sessionView.setText("会话 ID：" + sessionId);
+                            setStatus(createNewSession ? "已新建会话" : "当前上下文已清空");
+                            Toast.makeText(MainActivity.this,
+                                    createNewSession ? "已新建会话" : "上下文已清空",
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                } catch (final Exception ex) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            setStatus("清空上下文失败：" + safe(ex));
+                        }
+                    });
+                }
+            }
+        }, "ResetContext").start();
+    }
+
     private void savePrefs() {
         String e = endpoint.getText().toString().trim();
         if (e.isEmpty()) e = "http://192.168.1.50:8090/translate-image";
@@ -234,6 +336,8 @@ public class MainActivity extends Activity {
         String tc = normalizeColor(textColor.getText().toString(), "#FFFFFF");
         String bc = normalizeColor(bgColor.getText().toString(), "#222222");
         int alpha = parseAlpha(bgAlpha.getText().toString());
+        String g = normalizedId(gameId.getText().toString(), "default");
+        String scene = normalizedId(sceneId.getText().toString(), "default");
 
         endpoint.setText(e);
         crop.setText(String.valueOf(c));
@@ -241,11 +345,19 @@ public class MainActivity extends Activity {
         textColor.setText(tc);
         bgColor.setText(bc);
         bgAlpha.setText(String.valueOf(alpha));
+        gameId.setText(g);
+        sceneId.setText(scene);
 
         prefs.edit()
                 .putString("endpoint", e)
                 .putString("secret", secret.getText().toString())
                 .putString("crop", String.valueOf(c))
+                .putString("game_id", g)
+                .putString("scene_id", scene)
+                .putString("session_id", sessionId)
+                .putBoolean("context_enabled", contextEnabled.isChecked())
+                .putBoolean("show_ocr", showOcr.isChecked())
+                .putBoolean("auto_translate", autoTranslate.isChecked())
                 .putString("font_size", trimFloat(fs))
                 .putString("text_color", tc)
                 .putString("bg_color", bc)
@@ -320,8 +432,15 @@ public class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service);
             else startService(service);
 
-            setStatus("已启动；“框”选择OCR区域，“译”翻译；中文框可拖动");
+            setStatus(autoTranslate.isChecked()
+                    ? "已启动；自动模式每 2 秒检查 OCR 文本变化"
+                    : "已启动；“框”选 OCR 区域，“译”翻译，“重”强制重译");
         }
+    }
+
+    private String normalizedId(String value, String fallback) {
+        String v = value == null ? "" : value.trim();
+        return v.isEmpty() ? fallback : v;
     }
 
     private float parseCrop(String s) {

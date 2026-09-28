@@ -1,0 +1,37 @@
+name: Sakura Vision Bridge macOS CI
+
+on:
+  push:
+    branches:
+      - sakura-mate8-lite
+    paths:
+      - 'sakura-mate8-lite/mac/**'
+      - '.github/workflows/sakura-vision-bridge.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Swift Bridge
+        working-directory: sakura-mate8-lite/mac
+        run: |
+          chmod +x build.sh
+          ./build.sh
+
+      - name: Upload Bridge binary and sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: SakuraVisionBridge-PhaseA-macOS
+          path: |
+            sakura-mate8-lite/mac/bin/sakura-vision-bridge
+            sakura-mate8-lite/mac/Sources/SakuraVisionBridge.swift
+            sakura-mate8-lite/mac/.env.example
+            sakura-mate8-lite/mac/README.md
+            sakura-mate8-lite/mac/build.sh
+            sakura-mate8-lite/mac/run.sh
+          retention-days: 14
