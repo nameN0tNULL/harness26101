@@ -90,6 +90,8 @@ public class SakuraOverlayService extends Service {
     private int[] pendingAutoFingerprint;
     private long autoBackoffUntil;
     private String lastDisplayedText = "";
+    private String lastSuccessfulTranslation = "";
+    private boolean lastDisplayedWasTranslation;
 
     private SharedPreferences prefs;
 
@@ -459,6 +461,8 @@ public class SakuraOverlayService extends Service {
         captureWidth = width;
         captureHeight = height;
         captureDensity = density;
+        lastAutoFingerprint = null;
+        pendingAutoFingerprint = null;
 
         reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
         display = projection.createVirtualDisplay(
@@ -962,13 +966,39 @@ public class SakuraOverlayService extends Service {
     }
 
     private void handleFailure(String text, boolean autoMode) {
-        // Use the same styled translation overlay for failures/timeouts.
-        // System Toasts tend to sit on top of the game's subtitle area.
+        // Runtime failures/timeouts always use the configured translation overlay style.
+        // Avoid system Toasts because they can cover the game's subtitle area.
         pendingAutoFingerprint = null;
         if (autoMode) {
             autoBackoffUntil = System.currentTimeMillis() + AUTO_FAILURE_BACKOFF_MS;
         }
-        showResultText(text);
+        showResultText(formatFailureText(text));
+    }
+
+    private String formatFailureText(String text) {
+        String value = text == null ? "" : text.trim();
+        String lower = value.toLowerCase();
+
+        if (lower.contains("timeout") || lower.contains("timed out")
+                || value.contains("超时")) {
+            return "⚠ 翻译超时，请检查后端";
+        }
+        if (lower.contains("connection refused") || lower.contains("failed to connect")
+                || value.contains("连接失败")) {
+            return "⚠ 后端连接失败";
+        }
+        if (value.contains("HTTP 401") || value.contains("HTTP 403")) {
+            return "⚠ 后端认证失败";
+        }
+
+        value = value.replace('\r', ' ').replace('\n', ' ').trim();
+        if (value.length() > 56) {
+            value = value.substring(0, 56) + "…";
+        }
+        if (value.startsWith("翻译失败：") || value.startsWith("截图失败：")) {
+            return "⚠ " + value;
+        }
+        return "⚠ 翻译失败：" + value;
     }
 
     private void finishBusy() {
@@ -980,10 +1010,20 @@ public class SakuraOverlayService extends Service {
 
     private void showResult(ApiClient.TranslationResult result) {
         if (resultView == null) return;
+
+        String translation = processTranslationText(result.translation);
+
+        // Compare the final Chinese itself. Even if OCR debug text changed,
+        // identical Chinese must not refresh the overlay and cause a visible flash.
+        if (lastDisplayedWasTranslation
+                && resultView.getVisibility() == View.VISIBLE
+                && translation.equals(lastSuccessfulTranslation)) {
+            return;
+        }
+
         applyTranslationStyle();
         applyTranslationPosition();
 
-        String translation = processTranslationText(result.translation);
         String displayText = translation;
         if (prefs.getBoolean("show_ocr", false) && !result.ocrText.isEmpty()) {
             displayText = "原文：" + result.ocrText + "\n译文：" + translation;
@@ -994,11 +1034,9 @@ public class SakuraOverlayService extends Service {
                     .replaceAll("\\s+", " ").trim();
         }
 
-        if (displayText.equals(lastDisplayedText) && resultView.getVisibility() == View.VISIBLE) {
-            return;
-        }
-
+        lastSuccessfulTranslation = translation;
         lastDisplayedText = displayText;
+        lastDisplayedWasTranslation = true;
         resultView.setText(displayText);
         resultView.setVisibility(View.VISIBLE);
     }
@@ -1009,11 +1047,14 @@ public class SakuraOverlayService extends Service {
         applyTranslationPosition();
 
         String displayText = text == null ? "" : text.trim();
-        if (displayText.equals(lastDisplayedText) && resultView.getVisibility() == View.VISIBLE) {
+        if (!lastDisplayedWasTranslation
+                && displayText.equals(lastDisplayedText)
+                && resultView.getVisibility() == View.VISIBLE) {
             return;
         }
 
         lastDisplayedText = displayText;
+        lastDisplayedWasTranslation = false;
         resultView.setText(displayText);
         resultView.setVisibility(View.VISIBLE);
     }

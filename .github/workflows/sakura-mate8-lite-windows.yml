@@ -33,12 +33,12 @@ jobs:
         shell: pwsh
         run: |
           gradle --no-daemon :app:assembleDebug --stacktrace
-          Copy-Item app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/SakuraMate8Lite-Android7-v0.3.2.apk
+          Copy-Item app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/SakuraMate8Lite-Android7-v0.3.3.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: SakuraMate8Lite-Android7-v0.3.2
-          path: sakura-mate8-lite/project/app/build/outputs/apk/debug/SakuraMate8Lite-Android7-v0.3.2.apk
+          name: SakuraMate8Lite-Android7-v0.3.3
+          path: sakura-mate8-lite/project/app/build/outputs/apk/debug/SakuraMate8Lite-Android7-v0.3.3.apk
           if-no-files-found: error
           retention-days: 14
