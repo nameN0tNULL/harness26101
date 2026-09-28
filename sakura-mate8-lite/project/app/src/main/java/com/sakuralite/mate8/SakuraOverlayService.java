@@ -157,11 +157,9 @@ public class SakuraOverlayService extends Service {
         selectParams = buttonParams(dp(12), dp(282));
 
         resultView = new TextView(this);
-        resultView.setTextColor(Color.WHITE);
-        resultView.setTextSize(16f);
         resultView.setPadding(dp(14), dp(10), dp(14), dp(10));
-        resultView.setBackground(roundRect(0xE6222222, dp(10)));
         resultView.setVisibility(View.GONE);
+        applyTranslationStyle();
 
         resultParams = new WindowManager.LayoutParams(
                 dp(360),
@@ -544,9 +542,107 @@ public class SakuraOverlayService extends Service {
 
     private void showResult(String text) {
         if (resultView == null) return;
+        applyTranslationStyle();
         applyTranslationPosition();
-        resultView.setText(text);
+        resultView.setText(processTranslationText(text));
         resultView.setVisibility(View.VISIBLE);
+    }
+
+    private void applyTranslationStyle() {
+        if (resultView == null) return;
+
+        float size = prefFloat("font_size", 16f, 10f, 40f);
+        int foreground = prefColor("text_color", "#FFFFFF", Color.WHITE);
+        int background = prefColor("bg_color", "#222222", 0xFF222222);
+        int alphaPercent = prefInt("bg_alpha", 90, 0, 100);
+        boolean singleLine = prefs.getBoolean("no_wrap", false);
+
+        resultView.setTextSize(size);
+        resultView.setTextColor(foreground);
+        resultView.setBackground(roundRect(withAlpha(background, alphaPercent), dp(10)));
+        resultView.setSingleLine(singleLine);
+        resultView.setHorizontallyScrolling(singleLine);
+        if (!singleLine) resultView.setMaxLines(8);
+    }
+
+    private String processTranslationText(String text) {
+        String value = text == null ? "" : text;
+
+        if (prefs.getBoolean("chinese_only", false)) {
+            value = keepChineseText(value);
+        }
+
+        if (prefs.getBoolean("no_wrap", false)) {
+            value = value.replace('\r', ' ').replace('\n', ' ');
+            value = value.replaceAll("\\s+", " ").trim();
+        } else {
+            value = value.trim();
+        }
+
+        if (value.isEmpty()) return "（过滤后无中文内容）";
+        return value;
+    }
+
+    private String keepChineseText(String text) {
+        StringBuilder out = new StringBuilder();
+        boolean lastSpace = false;
+
+        for (int i = 0; i < text.length();) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+
+            if (isHan(cp) || Character.isDigit(cp) || isCommonPunctuation(cp)) {
+                out.appendCodePoint(cp);
+                lastSpace = false;
+            } else if (Character.isWhitespace(cp) && !lastSpace && out.length() > 0) {
+                out.append(' ');
+                lastSpace = true;
+            }
+        }
+        return out.toString().trim();
+    }
+
+    private boolean isHan(int cp) {
+        return (cp >= 0x3400 && cp <= 0x4DBF)
+                || (cp >= 0x4E00 && cp <= 0x9FFF)
+                || (cp >= 0xF900 && cp <= 0xFAFF)
+                || (cp >= 0x20000 && cp <= 0x2FA1F);
+    }
+
+    private boolean isCommonPunctuation(int cp) {
+        final String marks = "，。！？；：、“”‘’（）《》〈〉【】〔〕…—～·,.!?;:()[]{}+-×÷%=％￥¥#@&/|~^_*";
+        return marks.indexOf(cp) >= 0;
+    }
+
+    private float prefFloat(String key, float fallback, float min, float max) {
+        try {
+            float v = Float.parseFloat(prefs.getString(key, String.valueOf(fallback)));
+            return Math.max(min, Math.min(max, v));
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private int prefInt(String key, int fallback, int min, int max) {
+        try {
+            int v = Integer.parseInt(prefs.getString(key, String.valueOf(fallback)));
+            return Math.max(min, Math.min(max, v));
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private int prefColor(String key, String fallbackText, int fallbackColor) {
+        try {
+            return Color.parseColor(prefs.getString(key, fallbackText));
+        } catch (Exception e) {
+            return fallbackColor;
+        }
+    }
+
+    private int withAlpha(int rgb, int percent) {
+        int alpha = Math.round(255f * Math.max(0, Math.min(100, percent)) / 100f);
+        return Color.argb(alpha, Color.red(rgb), Color.green(rgb), Color.blue(rgb));
     }
 
     private void applyTranslationPosition() {
@@ -556,9 +652,10 @@ public class SakuraOverlayService extends Service {
         String key = orientationPrefix(dm);
 
         int maxWidth = Math.max(dp(180), dm.widthPixels - dp(24));
-        int desiredWidth = isLandscape(dm)
-                ? Math.min(dp(520), maxWidth)
-                : Math.min(dp(360), maxWidth);
+        boolean singleLine = prefs.getBoolean("no_wrap", false);
+        int desiredWidth = singleLine
+                ? maxWidth
+                : (isLandscape(dm) ? Math.min(dp(520), maxWidth) : Math.min(dp(360), maxWidth));
         resultParams.width = desiredWidth;
 
         float defaultX = 0.04f;

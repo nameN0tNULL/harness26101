@@ -21,7 +21,7 @@ final class ApiClient {
         conn.setUseCaches(false);
         conn.setRequestProperty("Content-Type", "image/jpeg");
         conn.setRequestProperty("Accept", "application/json");
-        conn.setRequestProperty("User-Agent", "SakuraMate8Lite/0.1");
+        conn.setRequestProperty("User-Agent", "SakuraMate8Lite/0.2");
         if (secret != null && !secret.isEmpty()) {
             conn.setRequestProperty("X-Bridge-Key", secret);
         }
@@ -51,6 +51,42 @@ final class ApiClient {
             throw new Exception("没有识别到可翻译文本");
         }
         return translation;
+    }
+
+    static String testConnection(String endpoint, String secret) throws Exception {
+        String url = healthUrl(endpoint);
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(3000);
+        conn.setReadTimeout(5000);
+        conn.setRequestMethod("GET");
+        conn.setUseCaches(false);
+        conn.setRequestProperty("Accept", "application/json");
+        conn.setRequestProperty("User-Agent", "SakuraMate8Lite/0.2");
+        if (secret != null && !secret.isEmpty()) {
+            conn.setRequestProperty("X-Bridge-Key", secret);
+        }
+
+        int code = conn.getResponseCode();
+        InputStream in = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+        String body = readUtf8(in);
+        conn.disconnect();
+
+        if (code < 200 || code >= 300) {
+            throw new Exception("HTTP " + code + ": " + body);
+        }
+
+        String summary = body == null ? "" : body.trim();
+        if (summary.length() > 180) summary = summary.substring(0, 180) + "…";
+        if (summary.isEmpty()) summary = "HTTP " + code;
+        return url + "\n" + summary;
+    }
+
+    private static String healthUrl(String endpoint) throws Exception {
+        String value = normalize(endpoint);
+        URL u = new URL(value);
+        int port = u.getPort();
+        String authority = u.getHost() + (port >= 0 ? ":" + port : "");
+        return u.getProtocol() + "://" + authority + "/health";
     }
 
     private static String normalize(String endpoint) {
