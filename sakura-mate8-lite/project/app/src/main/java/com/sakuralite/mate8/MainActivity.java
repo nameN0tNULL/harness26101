@@ -38,7 +38,8 @@ public class MainActivity extends Activity {
     private EditText bgAlpha;
     private CheckBox contextEnabled;
     private CheckBox showOcr;
-    private CheckBox autoTranslate;
+    private Button autoToggleButton;
+    private boolean autoTranslateEnabled;
     private CheckBox noWrap;
     private CheckBox chineseOnly;
     private TextView sessionView;
@@ -128,11 +129,6 @@ public class MainActivity extends Activity {
         showOcr.setText("悬浮框同时显示 OCR 日文原文（调试用）");
         showOcr.setChecked(prefs.getBoolean("show_ocr", false));
         root.addView(showOcr, full());
-
-        autoTranslate = new CheckBox(this);
-        autoTranslate.setText("自动翻译：每 2 秒 OCR 检查一次，文本变化才调用 Sakura");
-        autoTranslate.setChecked(prefs.getBoolean("auto_translate", false));
-        root.addView(autoTranslate, full());
 
         Button clearContext = new Button(this);
         clearContext.setText("清空当前后端上下文");
@@ -228,6 +224,27 @@ public class MainActivity extends Activity {
             }
         });
         root.addView(save, full());
+
+        TextView startTitle = text("开始翻译", 18, Color.BLACK);
+        startTitle.setPadding(0, dp(18), 0, dp(4));
+        root.addView(startTitle);
+
+        autoTranslateEnabled = prefs.getBoolean("auto_translate", false);
+        autoToggleButton = new Button(this);
+        updateAutoToggleButton();
+        autoToggleButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                autoTranslateEnabled = !autoTranslateEnabled;
+                prefs.edit().putBoolean("auto_translate", autoTranslateEnabled).apply();
+                updateAutoToggleButton();
+                Toast.makeText(MainActivity.this,
+                        autoTranslateEnabled
+                                ? "自动翻译已开启：每 2 秒检查一次"
+                                : "自动翻译已关闭",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+        root.addView(autoToggleButton, full());
 
         Button start = new Button(this);
         start.setText("启动悬浮翻译");
@@ -357,7 +374,7 @@ public class MainActivity extends Activity {
                 .putString("session_id", sessionId)
                 .putBoolean("context_enabled", contextEnabled.isChecked())
                 .putBoolean("show_ocr", showOcr.isChecked())
-                .putBoolean("auto_translate", autoTranslate.isChecked())
+                .putBoolean("auto_translate", autoTranslateEnabled)
                 .putString("font_size", trimFloat(fs))
                 .putString("text_color", tc)
                 .putString("bg_color", bc)
@@ -432,9 +449,18 @@ public class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service);
             else startService(service);
 
-            setStatus(autoTranslate.isChecked()
+            setStatus(autoTranslateEnabled
                     ? "已启动；自动模式每 2 秒检查 OCR 文本变化"
                     : "已启动；“框”选 OCR 区域，“译”翻译，“重”强制重译");
+        }
+    }
+
+    private void updateAutoToggleButton() {
+        if (autoToggleButton == null) return;
+        if (autoTranslateEnabled) {
+            autoToggleButton.setText("自动翻译：开启（每 2 秒检查）");
+        } else {
+            autoToggleButton.setText("自动翻译：关闭");
         }
     }
 

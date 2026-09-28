@@ -260,6 +260,7 @@ public class SakuraOverlayService extends Service {
             wm.addView(selectButton, selectParams);
             wm.addView(retryButton, retryParams);
             wm.addView(resultView, resultParams);
+            applyControlLayout();
             applyTranslationPosition();
         } catch (Exception e) {
             toast("无法创建悬浮窗：" + safe(e));
@@ -288,6 +289,37 @@ public class SakuraOverlayService extends Service {
         p.x = x;
         p.y = y;
         return p;
+    }
+
+    private void applyControlLayout() {
+        if (wm == null || translateButton == null || selectButton == null || retryButton == null) return;
+        if (translateParams == null || selectParams == null || retryParams == null) return;
+
+        DisplayMetrics dm = currentMetrics();
+
+        if (isLandscape(dm)) {
+            // 横屏：右上角横向排列，避免竖向空间不足或旋转后重叠。
+            int y = dp(18);
+            translateParams.x = dp(12);
+            selectParams.x = dp(74);
+            retryParams.x = dp(136);
+            translateParams.y = y;
+            selectParams.y = y;
+            retryParams.y = y;
+        } else {
+            // 竖屏：保持右侧纵向排列。
+            int x = dp(12);
+            translateParams.x = x;
+            selectParams.x = x;
+            retryParams.x = x;
+            translateParams.y = dp(220);
+            selectParams.y = dp(282);
+            retryParams.y = dp(344);
+        }
+
+        try { wm.updateViewLayout(translateButton, translateParams); } catch (Exception ignored) {}
+        try { wm.updateViewLayout(selectButton, selectParams); } catch (Exception ignored) {}
+        try { wm.updateViewLayout(retryButton, retryParams); } catch (Exception ignored) {}
     }
 
     private DisplayMetrics currentMetrics() {
@@ -396,6 +428,7 @@ public class SakuraOverlayService extends Service {
         if (!force && reader != null && display != null
                 && width == captureWidth && height == captureHeight
                 && density == captureDensity) {
+            applyControlLayout();
             applyTranslationPosition();
             return;
         }
@@ -424,6 +457,7 @@ public class SakuraOverlayService extends Service {
                 null,
                 capture);
 
+        applyControlLayout();
         applyTranslationPosition();
     }
 
