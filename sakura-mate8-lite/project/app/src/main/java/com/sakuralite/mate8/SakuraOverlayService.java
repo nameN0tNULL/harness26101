@@ -24,6 +24,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.TextView;
@@ -52,6 +53,9 @@ public class SakuraOverlayService extends Service {
     private MediaProjection projection;
     private VirtualDisplay display;
     private ImageReader reader;
+    private int captureWidth;
+    private int captureHeight;
+    private int captureDensity;
 
     private HandlerThread captureThread;
     private Handler capture;
@@ -108,7 +112,7 @@ public class SakuraOverlayService extends Service {
         }
 
         createOverlays();
-        createCaptureSurface();
+        ensureCaptureSurface(true);
         return START_STICKY;
     }
 
@@ -160,13 +164,12 @@ public class SakuraOverlayService extends Service {
         resultView.setVisibility(View.GONE);
 
         resultParams = new WindowManager.LayoutParams(
-                Math.min(dp(380), getResources().getDisplayMetrics().widthPixels - dp(24)),
+                dp(360),
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 overlayType(),
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT);
-        resultParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        resultParams.y = dp(70);
+        resultParams.gravity = Gravity.TOP | Gravity.START;
 
         translateButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -180,10 +183,47 @@ public class SakuraOverlayService extends Service {
             }
         });
 
+        resultView.setOnTouchListener(new View.OnTouchListener() {
+            private float downRawX;
+            private float downRawY;
+            private int startX;
+            private int startY;
+            private boolean moved;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                if (resultParams == null || wm == null) return false;
+
+                switch (event.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downRawX = event.getRawX();
+                        downRawY = event.getRawY();
+                        startX = resultParams.x;
+                        startY = resultParams.y;
+                        moved = false;
+                        return true;
+
+                    case MotionEvent.ACTION_MOVE:
+                        int dx = Math.round(event.getRawX() - downRawX);
+                        int dy = Math.round(event.getRawY() - downRawY);
+                        if (Math.abs(dx) > dp(3) || Math.abs(dy) > dp(3)) moved = true;
+                        moveTranslationBox(startX + dx, startY + dy, false);
+                        return true;
+
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        if (moved) saveTranslationPosition();
+                        return true;
+                }
+                return false;
+            }
+        });
+
         try {
             wm.addView(translateButton, translateParams);
             wm.addView(selectButton, selectParams);
             wm.addView(resultView, resultParams);
+            applyTranslationPosition();
         } catch (Exception e) {
             toast("无法创建悬浮窗：" + safe(e));
             stopSelf();
@@ -213,16 +253,31 @@ public class SakuraOverlayService extends Service {
         return p;
     }
 
+    private DisplayMetrics currentMetrics() {
+        DisplayMetrics dm = new DisplayMetrics();
+        if (wm != null) wm.getDefaultDisplay().getRealMetrics(dm);
+        return dm;
+    }
+
+    private boolean isLandscape(DisplayMetrics dm) {
+        return dm.widthPixels >= dm.heightPixels;
+    }
+
+    private String orientationPrefix(DisplayMetrics dm) {
+        return isLandscape(dm) ? "land_" : "port_";
+    }
+
     private void showSelectionOverlay() {
         if (wm == null || selectionView != null || busy) return;
 
-        final DisplayMetrics dm = new DisplayMetrics();
-        wm.getDefaultDisplay().getRealMetrics(dm);
+        ensureCaptureSurface(false);
+        final DisplayMetrics dm = currentMetrics();
+        final String key = orientationPrefix(dm);
 
-        float left = prefs.getFloat("crop_left", 0f) * dm.widthPixels;
-        float top = prefs.getFloat("crop_top", 1f - fallbackCropRatio) * dm.heightPixels;
-        float right = prefs.getFloat("crop_right", 1f) * dm.widthPixels;
-        float bottom = prefs.getFloat("crop_bottom", 1f) * dm.heightPixels;
+        float left = prefs.getFloat(key + "crop_left", 0f) * dm.widthPixels;
+        float top = prefs.getFloat(key + "crop_top", 1f - fallbackCropRatio) * dm.heightPixels;
+        float right = prefs.getFloat(key + "crop_right", 1f) * dm.widthPixels;
+        float bottom = prefs.getFloat(key + "crop_bottom", 1f) * dm.heightPixels;
 
         selectionView = new SelectionOverlayView(
                 this,
@@ -231,13 +286,13 @@ public class SakuraOverlayService extends Service {
                     @Override
                     public void onSelected(float l, float t, float r, float b) {
                         prefs.edit()
-                                .putFloat("crop_left", l)
-                                .putFloat("crop_top", t)
-                                .putFloat("crop_right", r)
-                                .putFloat("crop_bottom", b)
+                                .putFloat(key + "crop_left", l)
+                                .putFloat(key + "crop_top", t)
+                                .putFloat(key + "crop_right", r)
+                                .putFloat(key + "crop_bottom", b)
                                 .apply();
                         hideSelectionOverlay();
-                        toast("识别区域已保存");
+                        toast((isLandscape(dm) ? "横屏" : "竖屏") + "识别区域已保存");
                     }
 
                     @Override
@@ -256,14 +311,11 @@ public class SakuraOverlayService extends Service {
         selectionParams.gravity = Gravity.TOP | Gravity.START;
 
         try {
-            if (translateButton != null) translateButton.setVisibility(View.GONE);
-            if (selectButton != null) selectButton.setVisibility(View.GONE);
-            if (resultView != null) resultView.setVisibility(View.GONE);
+            hideCaptureOverlays();
             wm.addView(selectionView, selectionParams);
         } catch (Exception e) {
             selectionView = null;
-            if (translateButton != null) translateButton.setVisibility(View.VISIBLE);
-            if (selectButton != null) selectButton.setVisibility(View.VISIBLE);
+            restoreButtons();
             toast("无法进入框选模式：" + safe(e));
         }
     }
@@ -273,8 +325,18 @@ public class SakuraOverlayService extends Service {
             try { wm.removeView(selectionView); } catch (Exception ignored) {}
             selectionView = null;
         }
+        restoreButtons();
+    }
+
+    private void restoreButtons() {
         if (translateButton != null) translateButton.setVisibility(View.VISIBLE);
         if (selectButton != null) selectButton.setVisibility(View.VISIBLE);
+    }
+
+    private void hideCaptureOverlays() {
+        if (translateButton != null) translateButton.setVisibility(View.INVISIBLE);
+        if (selectButton != null) selectButton.setVisibility(View.INVISIBLE);
+        if (resultView != null) resultView.setVisibility(View.GONE);
     }
 
     private GradientDrawable roundRect(int color, int radius) {
@@ -284,50 +346,77 @@ public class SakuraOverlayService extends Service {
         return d;
     }
 
-    private void createCaptureSurface() {
+    private synchronized void ensureCaptureSurface(boolean force) {
         if (projection == null || wm == null) return;
 
-        DisplayMetrics dm = new DisplayMetrics();
-        wm.getDefaultDisplay().getRealMetrics(dm);
+        DisplayMetrics dm = currentMetrics();
         int width = dm.widthPixels;
         int height = dm.heightPixels;
+        int density = dm.densityDpi;
+
+        if (!force && reader != null && display != null
+                && width == captureWidth && height == captureHeight
+                && density == captureDensity) {
+            applyTranslationPosition();
+            return;
+        }
+
+        if (display != null) {
+            try { display.release(); } catch (Exception ignored) {}
+            display = null;
+        }
+        if (reader != null) {
+            try { reader.close(); } catch (Exception ignored) {}
+            reader = null;
+        }
+
+        captureWidth = width;
+        captureHeight = height;
+        captureDensity = density;
 
         reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
         display = projection.createVirtualDisplay(
                 "SakuraMate8Lite",
                 width,
                 height,
-                dm.densityDpi,
+                density,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 reader.getSurface(),
                 null,
                 capture);
+
+        applyTranslationPosition();
     }
 
     private void requestCapture() {
-        if (busy || reader == null || selectionView != null) return;
+        if (busy || selectionView != null) return;
+
+        ensureCaptureSurface(false);
+        if (reader == null) {
+            showResult("截图失败：屏幕捕获未就绪");
+            return;
+        }
+
         busy = true;
-        translateButton.setVisibility(View.INVISIBLE);
-        selectButton.setVisibility(View.INVISIBLE);
-        resultView.setVisibility(View.GONE);
+        hideCaptureOverlays();
 
         capture.postDelayed(new Runnable() {
             @Override public void run() {
                 discardFrame();
             }
-        }, 100);
+        }, 120);
 
         capture.postDelayed(new Runnable() {
             @Override public void run() {
                 captureFrame(0);
             }
-        }, 250);
+        }, 300);
     }
 
     private void discardFrame() {
         Image image = null;
         try {
-            image = reader.acquireLatestImage();
+            if (reader != null) image = reader.acquireLatestImage();
         } catch (Exception ignored) {
         } finally {
             if (image != null) image.close();
@@ -337,9 +426,10 @@ public class SakuraOverlayService extends Service {
     private void captureFrame(final int attempt) {
         Image image = null;
         try {
+            if (reader == null) throw new Exception("截图设备未就绪");
             image = reader.acquireLatestImage();
             if (image == null) {
-                if (attempt < 15) {
+                if (attempt < 18) {
                     capture.postDelayed(new Runnable() {
                         @Override public void run() {
                             captureFrame(attempt + 1);
@@ -353,8 +443,7 @@ public class SakuraOverlayService extends Service {
             final byte[] jpeg = toJpeg(image);
             main.post(new Runnable() {
                 @Override public void run() {
-                    translateButton.setVisibility(View.VISIBLE);
-                    selectButton.setVisibility(View.VISIBLE);
+                    restoreButtons();
                     translateButton.setText("…");
                 }
             });
@@ -389,10 +478,13 @@ public class SakuraOverlayService extends Service {
         Bitmap padded = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888);
         padded.copyPixelsFromBuffer(buffer);
 
-        float lf = prefs.getFloat("crop_left", 0f);
-        float tf = prefs.getFloat("crop_top", 1f - fallbackCropRatio);
-        float rf = prefs.getFloat("crop_right", 1f);
-        float bf = prefs.getFloat("crop_bottom", 1f);
+        DisplayMetrics dm = currentMetrics();
+        String key = orientationPrefix(dm);
+
+        float lf = prefs.getFloat(key + "crop_left", 0f);
+        float tf = prefs.getFloat(key + "crop_top", 1f - fallbackCropRatio);
+        float rf = prefs.getFloat(key + "crop_right", 1f);
+        float bf = prefs.getFloat(key + "crop_bottom", 1f);
 
         int left = clamp(Math.round(lf * width), 0, width - 1);
         int top = clamp(Math.round(tf * height), 0, height - 1);
@@ -447,15 +539,71 @@ public class SakuraOverlayService extends Service {
             translateButton.setVisibility(View.VISIBLE);
             translateButton.setText("译");
         }
-        if (selectButton != null) {
-            selectButton.setVisibility(View.VISIBLE);
-        }
+        if (selectButton != null) selectButton.setVisibility(View.VISIBLE);
     }
 
     private void showResult(String text) {
         if (resultView == null) return;
+        applyTranslationPosition();
         resultView.setText(text);
         resultView.setVisibility(View.VISIBLE);
+    }
+
+    private void applyTranslationPosition() {
+        if (wm == null || resultView == null || resultParams == null) return;
+
+        DisplayMetrics dm = currentMetrics();
+        String key = orientationPrefix(dm);
+
+        int maxWidth = Math.max(dp(180), dm.widthPixels - dp(24));
+        int desiredWidth = isLandscape(dm)
+                ? Math.min(dp(520), maxWidth)
+                : Math.min(dp(360), maxWidth);
+        resultParams.width = desiredWidth;
+
+        float defaultX = 0.04f;
+        float defaultY = isLandscape(dm) ? 0.08f : 0.62f;
+        float fx = prefs.getFloat(key + "trans_x", defaultX);
+        float fy = prefs.getFloat(key + "trans_y", defaultY);
+
+        int x = Math.round(fx * dm.widthPixels);
+        int y = Math.round(fy * dm.heightPixels);
+        moveTranslationBox(x, y, false);
+    }
+
+    private void moveTranslationBox(int x, int y, boolean save) {
+        if (wm == null || resultView == null || resultParams == null) return;
+
+        DisplayMetrics dm = currentMetrics();
+        int width = resultParams.width > 0 ? resultParams.width : dp(360);
+        int estimatedHeight = resultView.getHeight() > 0 ? resultView.getHeight() : dp(90);
+
+        int maxX = Math.max(0, dm.widthPixels - width);
+        int maxY = Math.max(0, dm.heightPixels - Math.min(estimatedHeight, dm.heightPixels / 2));
+
+        resultParams.x = clamp(x, 0, maxX);
+        resultParams.y = clamp(y, 0, maxY);
+
+        try {
+            wm.updateViewLayout(resultView, resultParams);
+        } catch (Exception ignored) {}
+
+        if (save) saveTranslationPosition();
+    }
+
+    private void saveTranslationPosition() {
+        if (resultParams == null) return;
+        DisplayMetrics dm = currentMetrics();
+        if (dm.widthPixels <= 0 || dm.heightPixels <= 0) return;
+
+        String key = orientationPrefix(dm);
+        float fx = Math.max(0f, Math.min(1f, resultParams.x / (float) dm.widthPixels));
+        float fy = Math.max(0f, Math.min(1f, resultParams.y / (float) dm.heightPixels));
+
+        prefs.edit()
+                .putFloat(key + "trans_x", fx)
+                .putFloat(key + "trans_y", fy)
+                .apply();
     }
 
     private void toast(final String text) {
@@ -488,15 +636,15 @@ public class SakuraOverlayService extends Service {
         }
 
         if (display != null) {
-            display.release();
+            try { display.release(); } catch (Exception ignored) {}
             display = null;
         }
         if (reader != null) {
-            reader.close();
+            try { reader.close(); } catch (Exception ignored) {}
             reader = null;
         }
         if (projection != null) {
-            projection.stop();
+            try { projection.stop(); } catch (Exception ignored) {}
             projection = null;
         }
         if (network != null) {

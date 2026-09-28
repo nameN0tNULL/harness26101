@@ -47,7 +47,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView intro = text(
-                "Android 7 / 无 Google 服务。手机只负责截屏、局域网请求和悬浮显示；OCR 与 Sakura 在 Mac mini 上运行。",
+                "Android 7 / 无 Google 服务。支持横竖屏独立选区、翻译框自由拖动；OCR 与翻译在 Mac mini 后端完成。",
                 15, Color.DKGRAY);
         intro.setPadding(0, dp(8), 0, dp(12));
         root.addView(intro);
@@ -177,7 +177,7 @@ public class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service);
             else startService(service);
 
-            setStatus("已启动；进入游戏后点击悬浮“译”");
+            setStatus("已启动；“框”选择OCR区域，“译”翻译；中文框可直接拖动");
         }
     }
 
