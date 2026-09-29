@@ -1,4 +1,4 @@
-name: Sakura Vision Bridge macOS CI
+name: Sakura Vision Bridge Phase B macOS CI
 
 on:
   push:
@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  build-and-e2e:
     runs-on: macos-14
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -23,54 +23,28 @@ jobs:
           chmod +x *.sh
           ./build.sh
 
-      - name: Validate self-test tools
+      - name: Validate tools
         working-directory: sakura-mate8-lite/mac
         run: |
-          bash -n health.sh
-          bash -n test-image.sh
-          bash -n reset-context.sh
-          bash -n diagnose.sh
-          bash -n benchmark.sh
-          bash -n test-vision-only.sh
-          mkdir -p bin
-          xcrun --sdk macosx swiftc Tools/VisionOCRTest.swift \
-            -o bin/vision-ocr-test \
-            -framework Vision \
-            -framework AppKit
+          bash -n *.sh
+          python3 -m py_compile Tools/MockLlamaServer.py
+          xcrun --sdk macosx swiftc Tools/VisionOCRTest.swift             -o bin/vision-ocr-test             -framework Vision             -framework AppKit
+          xcrun --sdk macosx swiftc Tools/MakeTestImage.swift             -o bin/make-test-image             -framework AppKit
 
-      - name: Bridge health smoke test
+      - name: Phase B end-to-end
         working-directory: sakura-mate8-lite/mac
-        run: |
-          BRIDGE_PORT=18090 \
-          TRANSLATE_URL=http://127.0.0.1:18081/v1/chat/completions \
-          ./bin/sakura-vision-bridge > /tmp/sakura-bridge-ci.log 2>&1 &
-          PID=$!
-          trap 'kill $PID 2>/dev/null || true' EXIT
-          for i in {1..20}; do
-            if curl -fsS --max-time 1 http://127.0.0.1:18090/health > /tmp/health.json; then
-              break
-            fi
-            sleep 0.25
-          done
-          cat /tmp/health.json
-          grep -q '"ok":true' /tmp/health.json
-          grep -q 'sakura-v3.7-mw-phase-a-fast-001' /tmp/health.json
-          kill $PID
-          wait $PID 2>/dev/null || true
-          trap - EXIT
+        run: ./e2e-phase-b.sh
 
-      - name: Upload Bridge binary, source and self-tests
+      - name: Upload Bridge package
         uses: actions/upload-artifact@v4
         with:
-          name: SakuraVisionBridge-PhaseA-Fast-macOS
+          name: SakuraVisionBridge-PhaseB-macOS
           path: |
             sakura-mate8-lite/mac/bin/sakura-vision-bridge
             sakura-mate8-lite/mac/bin/vision-ocr-test
             sakura-mate8-lite/mac/Sources/SakuraVisionBridge.swift
-            sakura-mate8-lite/mac/Tools/VisionOCRTest.swift
+            sakura-mate8-lite/mac/Tools/**
             sakura-mate8-lite/mac/.env.example
             sakura-mate8-lite/mac/README.md
             sakura-mate8-lite/mac/*.sh
-            sakura-mate8-lite/mac/*.py
-            sakura-mate8-lite/mac/*.patch
           retention-days: 14
