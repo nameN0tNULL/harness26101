@@ -1181,7 +1181,7 @@ final class SakuraBridgeServer {
         self.config = config
         self.ocr = VisionOCR(config: config)
         self.translator = OpenAITranslator(config: config)
-        self.sessions = SessionStore(maxEntries: config.historyMaxEntries)
+        self.sessions = try SessionStore(directory: config.sessionDirectory, persist: config.sessionPersist)
         guard let port = NWEndpoint.Port(rawValue: config.port) else {
             throw BridgeError.config("BRIDGE_PORT 无效")
         }
@@ -1192,7 +1192,7 @@ final class SakuraBridgeServer {
         listener.stateUpdateHandler = { state in
             switch state {
             case .ready:
-                print("Sakura Vision Bridge Phase A ready")
+                print("Sakura Vision Bridge Phase B ready")
                 print("  Listen: http://0.0.0.0:\(self.config.port)")
                 print("  Health: http://127.0.0.1:\(self.config.port)/health")
                 print("  Translate: POST /translate-image")
@@ -1227,10 +1227,14 @@ final class SakuraBridgeServer {
             reply(200, [
                 "ok": true,
                 "service": "sakura-vision-bridge",
-                "phase": "A",
+                "phase": "B",
                 "ocr": "macOS Vision",
                 "model": config.model,
-                "prompt_version": config.promptVersion
+                "prompt_version": config.promptVersion,
+                "context_size": config.contextSize,
+                "compact_trigger_tokens": config.compactTriggerTokens,
+                "session_persist": config.sessionPersist,
+                "session_dir": config.sessionDirectory.path
             ])
             return
         }
@@ -1270,17 +1274,20 @@ final class SakuraBridgeServer {
 
         let started = DispatchTime.now()
         let key = sessionKey(from: request)
+        let sceneID = sceneID(from: request)
         let autoMode = boolHeader(request, "x-auto-mode", fallback: false)
         let forceRetranslate = boolHeader(request, "x-force-retranslate", fallback: false)
         let historyEnabled = boolHeader(request, "x-context-enabled", fallback: true)
 
         ocrQueue.async {
+            let ocrStarted = DispatchTime.now()
             do {
                 let ocrResult = try self.ocr.recognize(request.body)
+                let ocrMS = self.elapsedMS(since: ocrStarted)
                 let japanese = ocrResult.text
-                print("OCR [\(key.gameID)/\(key.sceneID)]: \(japanese.replacingOccurrences(of: "\n", with: " / "))")
+                print("OCR [\(key.gameID)/\(key.sessionID)/\(sceneID)]: \(japanese.replacingOccurrences(of: "\n", with: " / "))")
 
-                if autoMode && !forceRetranslate && self.sessions.isSameOCR(japanese, for: key) {
+                if autoMode && !forceRetranslate && self.sessions.isSameOCR(japanese, sceneID: sceneID, for: key) {
                     let snapshot = self.sessions.snapshot(for: key)
                     reply(200, [
                         "ok": true,
@@ -1288,9 +1295,17 @@ final class SakuraBridgeServer {
                         "ocr_text": japanese,
                         "translation": snapshot.lastTranslation,
                         "meta": [
-                            "history_used": historyEnabled && !snapshot.history.isEmpty,
+                            "history_used": historyEnabled && (!snapshot.history.isEmpty || !snapshot.compactMemory.isEmpty),
+                            "history_entries": snapshot.history.count,
+                            "compact_count": snapshot.compactCount,
                             "retry_count": 0,
                             "unit_count": ocrResult.units.count,
+                            "ocr_ms": ocrMS,
+                            "model_first_ms": 0,
+                            "retry_ms": 0,
+                            "validation_ms": 0,
+                            "max_tokens": 0,
+                            "total_ms": self.elapsedMS(since: started),
                             "latency_ms": self.elapsedMS(since: started),
                             "prompt_version": self.config.promptVersion,
                             "auto_mode": true
@@ -1299,39 +1314,12 @@ final class SakuraBridgeServer {
                     return
                 }
 
-                let snapshot = self.sessions.snapshot(for: key)
-                let history = historyEnabled ? snapshot.history : []
-
-                self.translator.translate(units: ocrResult.units, history: history) { result in
-                    switch result {
-                    case .success(let output):
-                        self.sessions.updateSuccess(
-                            for: key,
-                            ocrText: japanese,
-                            translation: output.text,
-                            historyEnabled: historyEnabled
-                        )
-
-                        reply(200, [
-                            "ok": true,
-                            "changed": true,
-                            "ocr_text": japanese,
-                            "translation": output.text,
-                            "meta": [
-                                "history_used": historyEnabled && !history.isEmpty,
-                                "history_entries": history.count,
-                                "retry_count": output.retries,
-                                "unit_count": ocrResult.units.count,
-                                "source_chars": japanese.count,
-                                "output_chars": output.text.count,
-                                "validation_ok": output.validation.ok,
-                                "validation_errors": output.validation.errors,
-                                "validation_warnings": output.validation.warnings,
-                                "latency_ms": self.elapsedMS(since: started),
-                                "prompt_version": self.config.promptVersion,
-                                "auto_mode": autoMode
-                            ]
-                        ])
+                self.prepareContext(
+                    units: ocrResult.units,
+                    key: key,
+                    historyEnabled: historyEnabled
+                ) { prepared in
+                    switch prepared {
                     case .failure(let error):
                         reply(502, [
                             "ok": false,
@@ -1342,6 +1330,71 @@ final class SakuraBridgeServer {
                                 "prompt_version": self.config.promptVersion
                             ]
                         ])
+
+                    case .success(let contextInfo):
+                        self.translator.translate(units: ocrResult.units, context: contextInfo.context) { result in
+                            switch result {
+                            case .success(let output):
+                                self.sessions.updateSuccess(
+                                    for: key,
+                                    sceneID: sceneID,
+                                    ocrText: japanese,
+                                    translation: output.text,
+                                    historyEnabled: historyEnabled
+                                )
+                                let finalSnapshot = self.sessions.snapshot(for: key)
+                                let contextPercent = Double(contextInfo.inputTokens) / Double(max(1, self.config.contextSize))
+
+                                reply(200, [
+                                    "ok": true,
+                                    "changed": true,
+                                    "ocr_text": japanese,
+                                    "translation": output.text,
+                                    "meta": [
+                                        "history_used": historyEnabled && (!contextInfo.context.history.isEmpty || !contextInfo.context.compactMemory.isEmpty),
+                                        "history_entries": finalSnapshot.history.count,
+                                        "compact_count": finalSnapshot.compactCount,
+                                        "compacted": contextInfo.compacted,
+                                        "context_input_tokens": contextInfo.inputTokens,
+                                        "context_percent": contextPercent,
+                                        "retry_count": output.retries,
+                                        "unit_count": ocrResult.units.count,
+                                        "source_chars": japanese.count,
+                                        "output_chars": output.text.count,
+                                        "validation_ok": output.validation.ok,
+                                        "validation_errors": output.validation.errors,
+                                        "validation_warnings": output.validation.warnings,
+                                        "ocr_ms": ocrMS,
+                                        "model_first_ms": output.modelFirstMS,
+                                        "retry_ms": output.retryMS,
+                                        "validation_ms": output.validationMS,
+                                        "max_tokens": output.maxTokens,
+                                        "llama_tokens_cached": output.llama.tokensCached,
+                                        "llama_tokens_evaluated": output.llama.tokensEvaluated,
+                                        "llama_prompt_ms": output.llama.promptMS,
+                                        "llama_predicted_tokens": output.llama.predictedTokens,
+                                        "llama_predicted_ms": output.llama.predictedMS,
+                                        "llama_cache_hit_ratio": output.llama.cacheHitRatio,
+                                        "total_ms": self.elapsedMS(since: started),
+                                        "latency_ms": self.elapsedMS(since: started),
+                                        "prompt_version": self.config.promptVersion,
+                                        "auto_mode": autoMode
+                                    ]
+                                ])
+                            case .failure(let error):
+                                reply(502, [
+                                    "ok": false,
+                                    "ocr_text": japanese,
+                                    "error": String(describing: error),
+                                    "meta": [
+                                        "context_input_tokens": contextInfo.inputTokens,
+                                        "compacted": contextInfo.compacted,
+                                        "latency_ms": self.elapsedMS(since: started),
+                                        "prompt_version": self.config.promptVersion
+                                    ]
+                                ])
+                            }
+                        }
                     }
                 }
             } catch {
@@ -1354,6 +1407,85 @@ final class SakuraBridgeServer {
         }
     }
 
+    private struct PreparedContext {
+        let context: TranslationContext
+        let inputTokens: Int
+        let compacted: Bool
+    }
+
+    private func prepareContext(
+        units: [String],
+        key: SessionKey,
+        historyEnabled: Bool,
+        completion: @escaping (Result<PreparedContext, Error>) -> Void
+    ) {
+        let snapshot = sessions.snapshot(for: key)
+        let initialContext = historyEnabled
+            ? TranslationContext(compactMemory: snapshot.compactMemory, history: snapshot.history)
+            : TranslationContext(compactMemory: "", history: [])
+
+        translator.countInputTokens(units: units, context: initialContext) { counted in
+            switch counted {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let inputTokens):
+                guard historyEnabled, inputTokens >= self.config.compactTriggerTokens else {
+                    completion(.success(PreparedContext(context: initialContext, inputTokens: inputTokens, compacted: false)))
+                    return
+                }
+
+                let keepCount = inputTokens >= self.config.compactHardTokens
+                    ? self.config.hardRecentHistoryEntries
+                    : self.config.recentHistoryEntries
+                let oldCount = max(0, snapshot.history.count - keepCount)
+                guard oldCount > 0 else {
+                    if inputTokens >= self.config.compactHardTokens {
+                        completion(.failure(BridgeError.upstream("会话上下文已接近硬上限且没有足够旧历史可压缩，请新建会话或增大 LLAMA_CTX_SIZE")))
+                    } else {
+                        completion(.success(PreparedContext(context: initialContext, inputTokens: inputTokens, compacted: false)))
+                    }
+                    return
+                }
+
+                let oldEntries = Array(snapshot.history.prefix(oldCount))
+                let remaining = Array(snapshot.history.suffix(snapshot.history.count - oldCount))
+                self.translator.compact(existingMemory: snapshot.compactMemory, entries: oldEntries) { compacted in
+                    switch compacted {
+                    case .failure(let error):
+                        if inputTokens >= self.config.compactHardTokens {
+                            completion(.failure(error))
+                        } else {
+                            completion(.success(PreparedContext(context: initialContext, inputTokens: inputTokens, compacted: false)))
+                        }
+                    case .success(let memory):
+                        let candidate = TranslationContext(compactMemory: memory, history: remaining)
+                        self.translator.countInputTokens(units: units, context: candidate) { recounted in
+                            switch recounted {
+                            case .failure(let error):
+                                completion(.failure(error))
+                            case .success(let newTokens):
+                                guard newTokens < inputTokens else {
+                                    if inputTokens >= self.config.compactHardTokens {
+                                        completion(.failure(BridgeError.upstream("compact 未降低上下文 token 数")))
+                                    } else {
+                                        completion(.success(PreparedContext(context: initialContext, inputTokens: inputTokens, compacted: false)))
+                                    }
+                                    return
+                                }
+                                if newTokens >= self.config.compactHardTokens {
+                                    completion(.failure(BridgeError.upstream("compact 后上下文仍超过硬限制，请增大 LLAMA_CTX_SIZE 或新建会话")))
+                                    return
+                                }
+                                _ = self.sessions.commitCompact(for: key, newMemory: memory, remainingHistory: remaining)
+                                completion(.success(PreparedContext(context: candidate, inputTokens: newTokens, compacted: true)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func authorize(_ request: HTTPRequest) -> Bool {
         if config.bridgeKey.isEmpty { return true }
         return (request.headers["x-bridge-key"] ?? "") == config.bridgeKey
@@ -1362,8 +1494,11 @@ final class SakuraBridgeServer {
     private func sessionKey(from request: HTTPRequest) -> SessionKey {
         let game = cleanID(request.headers["x-game-id"] ?? "default")
         let session = cleanID(request.headers["x-session-id"] ?? "default")
-        let scene = cleanID(request.headers["x-scene-id"] ?? "default")
-        return SessionKey(gameID: game, sessionID: session, sceneID: scene)
+        return SessionKey(gameID: game, sessionID: session)
+    }
+
+    private func sceneID(from request: HTTPRequest) -> String {
+        cleanID(request.headers["x-scene-id"] ?? "default")
     }
 
     private func cleanID(_ value: String) -> String {
