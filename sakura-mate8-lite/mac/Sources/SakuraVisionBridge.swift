@@ -7,17 +7,32 @@ struct BridgeConfig {
     let port: UInt16
     let bridgeKey: String
     let translateURL: URL
+    let tokenCountURL: URL
+    let compactURL: URL
     let apiKey: String
     let model: String
+    let compactModel: String
     let temperature: Double
     let retryTemperature: Double
+    let compactTemperature: Double
     let topP: Double
     let maxTokens: Int
+    let compactMaxTokens: Int
     let ocrLanguages: [String]
     let useLanguageCorrection: Bool
     let maxImageBytes: Int
     let stripThinkTags: Bool
-    let historyMaxEntries: Int
+    let contextSize: Int
+    let outputReserveTokens: Int
+    let contextSafetyTokens: Int
+    let compactTriggerRatio: Double
+    let compactHardRatio: Double
+    let compactTargetTokens: Int
+    let recentHistoryEntries: Int
+    let hardRecentHistoryEntries: Int
+    let sessionDirectory: URL
+    let sessionPersist: Bool
+    let cachePrompt: Bool
     let promptVersion: String
 
     static func load() throws -> BridgeConfig {
@@ -28,6 +43,16 @@ struct BridgeConfig {
             return value.isEmpty ? fallback : value
         }
 
+        func bool(_ key: String, _ fallback: Bool) -> Bool {
+            let value = string(key, fallback ? "true" : "false").lowercased()
+            return ["1", "true", "yes", "on"].contains(value)
+        }
+
+        func boundedDouble(_ key: String, _ fallback: Double, _ low: Double, _ high: Double) -> Double {
+            let value = Double(string(key, String(fallback))) ?? fallback
+            return max(low, min(high, value))
+        }
+
         let port = UInt16(string("BRIDGE_PORT", "8090")) ?? 8090
         let bridgeKey = string("BRIDGE_KEY", "")
         let translateURLString = string("TRANSLATE_URL", "http://127.0.0.1:8080/v1/chat/completions")
@@ -35,28 +60,81 @@ struct BridgeConfig {
             throw BridgeError.config("TRANSLATE_URL 无效: \(translateURLString)")
         }
 
+        let tokenURLString = string(
+            "LLAMA_TOKEN_COUNT_URL",
+            siblingURLString(from: translateURL, path: "/v1/chat/completions/input_tokens")
+        )
+        guard let tokenCountURL = URL(string: tokenURLString) else {
+            throw BridgeError.config("LLAMA_TOKEN_COUNT_URL 无效: \(tokenURLString)")
+        }
+
+        let compactURLString = string("COMPACT_URL", translateURL.absoluteString)
+        guard let compactURL = URL(string: compactURLString) else {
+            throw BridgeError.config("COMPACT_URL 无效: \(compactURLString)")
+        }
+
         let languages = string("OCR_LANGUAGES", "ja-JP")
             .split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
+        let defaultSessionDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/SakuraVisionBridge/sessions", isDirectory: true)
+            .path
+        let sessionPath = NSString(string: string("SESSION_DIR", defaultSessionDir)).expandingTildeInPath
+
         return BridgeConfig(
             port: port,
             bridgeKey: bridgeKey,
             translateURL: translateURL,
+            tokenCountURL: tokenCountURL,
+            compactURL: compactURL,
             apiKey: string("TRANSLATE_API_KEY", ""),
             model: string("TRANSLATE_MODEL", "Sakura-GalTransl-7B-v3.7"),
+            compactModel: string("COMPACT_MODEL", string("TRANSLATE_MODEL", "Sakura-GalTransl-7B-v3.7")),
             temperature: Double(string("TEMPERATURE", "0.3")) ?? 0.3,
             retryTemperature: Double(string("RETRY_TEMPERATURE", "0.2")) ?? 0.2,
+            compactTemperature: Double(string("COMPACT_TEMPERATURE", "0.1")) ?? 0.1,
             topP: Double(string("TOP_P", "0.8")) ?? 0.8,
-            maxTokens: Int(string("MAX_TOKENS", "2048")) ?? 2048,
+            maxTokens: max(128, min(2048, Int(string("MAX_TOKENS", "512")) ?? 512)),
+            compactMaxTokens: max(128, min(2048, Int(string("COMPACT_MAX_TOKENS", "800")) ?? 800)),
             ocrLanguages: languages.isEmpty ? ["ja-JP"] : languages,
-            useLanguageCorrection: string("OCR_LANGUAGE_CORRECTION", "false").lowercased() == "true",
+            useLanguageCorrection: bool("OCR_LANGUAGE_CORRECTION", false),
             maxImageBytes: Int(string("MAX_IMAGE_BYTES", "12582912")) ?? 12_582_912,
-            stripThinkTags: string("STRIP_THINK_TAGS", "true").lowercased() != "false",
-            historyMaxEntries: max(1, min(12, Int(string("HISTORY_MAX_ENTRIES", "6")) ?? 6)),
-            promptVersion: string("PROMPT_VERSION", "sakura-v3.7-mw-phase-a-001")
+            stripThinkTags: bool("STRIP_THINK_TAGS", true),
+            contextSize: max(1024, Int(string("LLAMA_CTX_SIZE", "8192")) ?? 8192),
+            outputReserveTokens: max(128, Int(string("OUTPUT_RESERVE_TOKENS", "512")) ?? 512),
+            contextSafetyTokens: max(128, Int(string("CONTEXT_SAFETY_TOKENS", "512")) ?? 512),
+            compactTriggerRatio: boundedDouble("COMPACT_TRIGGER_RATIO", 0.72, 0.30, 0.90),
+            compactHardRatio: boundedDouble("COMPACT_HARD_RATIO", 0.85, 0.50, 0.98),
+            compactTargetTokens: max(512, Int(string("COMPACT_TARGET_TOKENS", "2500")) ?? 2500),
+            recentHistoryEntries: max(2, min(40, Int(string("RECENT_HISTORY_ENTRIES", "12")) ?? 12)),
+            hardRecentHistoryEntries: max(1, min(12, Int(string("HARD_RECENT_HISTORY_ENTRIES", "4")) ?? 4)),
+            sessionDirectory: URL(fileURLWithPath: sessionPath, isDirectory: true),
+            sessionPersist: bool("SESSION_PERSIST", true),
+            cachePrompt: bool("LLAMA_CACHE_PROMPT", true),
+            promptVersion: string("PROMPT_VERSION", "sakura-v3.7-mw-phase-b-session-001")
         )
+    }
+
+    private static func siblingURLString(from base: URL, path: String) -> String {
+        var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        components?.path = path
+        components?.query = nil
+        components?.fragment = nil
+        return components?.url?.absoluteString ?? base.absoluteString
+    }
+
+    var usableContextTokens: Int {
+        max(256, contextSize - outputReserveTokens - contextSafetyTokens)
+    }
+
+    var compactTriggerTokens: Int {
+        Int(Double(usableContextTokens) * compactTriggerRatio)
+    }
+
+    var compactHardTokens: Int {
+        Int(Double(usableContextTokens) * compactHardRatio)
     }
 }
 
@@ -190,67 +268,178 @@ final class VisionOCR {
 struct SessionKey: Hashable {
     let gameID: String
     let sessionID: String
+}
+
+struct SessionHistoryEntry: Codable {
     let sceneID: String
+    let translation: String
+    let createdAt: Double
 }
 
 struct SessionSnapshot {
-    let history: [String]
+    let compactMemory: String
+    let history: [SessionHistoryEntry]
     let lastOCR: String
     let lastTranslation: String
+    let currentSceneID: String
+    let compactCount: Int
 }
 
 final class SessionStore {
-    private struct State {
-        var history: [String] = []
+    private struct State: Codable {
+        var compactMemory: String = ""
+        var history: [SessionHistoryEntry] = []
         var lastOCR: String = ""
         var lastTranslation: String = ""
+        var currentSceneID: String = "default"
+        var compactCount: Int = 0
     }
 
     private var states: [SessionKey: State] = [:]
+    private var loaded: Set<SessionKey> = []
     private let queue = DispatchQueue(label: "SakuraVisionBridge.SessionStore")
-    private let maxEntries: Int
+    private let directory: URL
+    private let persist: Bool
 
-    init(maxEntries: Int) {
-        self.maxEntries = maxEntries
+    init(directory: URL, persist: Bool) throws {
+        self.directory = directory
+        self.persist = persist
+        if persist {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
     }
 
     func snapshot(for key: SessionKey) -> SessionSnapshot {
         queue.sync {
-            let state = states[key] ?? State()
-            return SessionSnapshot(history: state.history, lastOCR: state.lastOCR, lastTranslation: state.lastTranslation)
+            let state = stateLocked(for: key)
+            return snapshot(from: state)
         }
     }
 
-    func updateSuccess(for key: SessionKey, ocrText: String, translation: String, historyEnabled: Bool) {
+    func updateSuccess(
+        for key: SessionKey,
+        sceneID: String,
+        ocrText: String,
+        translation: String,
+        historyEnabled: Bool
+    ) {
         queue.sync {
-            var state = states[key] ?? State()
+            var state = stateLocked(for: key)
             state.lastOCR = normalizeOCR(ocrText)
             state.lastTranslation = translation
+            state.currentSceneID = sceneID
             if historyEnabled {
                 let value = translation.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !value.isEmpty {
-                    state.history.append(value)
-                    if state.history.count > maxEntries {
-                        state.history.removeFirst(state.history.count - maxEntries)
-                    }
+                    state.history.append(SessionHistoryEntry(
+                        sceneID: sceneID,
+                        translation: value,
+                        createdAt: Date().timeIntervalSince1970
+                    ))
                 }
             }
             states[key] = state
+            persistLocked(state, for: key)
         }
     }
 
-    func isSameOCR(_ text: String, for key: SessionKey) -> Bool {
+    func commitCompact(
+        for key: SessionKey,
+        newMemory: String,
+        remainingHistory: [SessionHistoryEntry]
+    ) -> SessionSnapshot {
+        queue.sync {
+            var state = stateLocked(for: key)
+            state.compactMemory = newMemory.trimmingCharacters(in: .whitespacesAndNewlines)
+            state.history = remainingHistory
+            state.compactCount += 1
+            states[key] = state
+            persistLocked(state, for: key)
+            return snapshot(from: state)
+        }
+    }
+
+    func isSameOCR(_ text: String, sceneID: String, for key: SessionKey) -> Bool {
         let normalized = normalizeOCR(text)
         return queue.sync {
-            guard let state = states[key] else { return false }
-            return !normalized.isEmpty && normalized == state.lastOCR
+            let state = stateLocked(for: key)
+            return !normalized.isEmpty && normalized == state.lastOCR && sceneID == state.currentSceneID
         }
     }
 
     func reset(_ key: SessionKey) {
         queue.sync {
             states[key] = State()
+            loaded.insert(key)
+            if persist {
+                try? FileManager.default.removeItem(at: fileURL(for: key))
+            }
         }
+    }
+
+    private func snapshot(from state: State) -> SessionSnapshot {
+        SessionSnapshot(
+            compactMemory: state.compactMemory,
+            history: state.history,
+            lastOCR: state.lastOCR,
+            lastTranslation: state.lastTranslation,
+            currentSceneID: state.currentSceneID,
+            compactCount: state.compactCount
+        )
+    }
+
+    private func stateLocked(for key: SessionKey) -> State {
+        if let state = states[key] { return state }
+        guard !loaded.contains(key) else { return State() }
+        loaded.insert(key)
+        guard persist,
+              let data = try? Data(contentsOf: fileURL(for: key)),
+              let decoded = try? JSONDecoder().decode(State.self, from: data) else {
+            let state = State()
+            states[key] = state
+            return state
+        }
+        states[key] = decoded
+        return decoded
+    }
+
+    private func persistLocked(_ state: State, for key: SessionKey) {
+        guard persist else { return }
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(state)
+            let target = fileURL(for: key)
+            let temp = target.appendingPathExtension("tmp")
+            try data.write(to: temp, options: .atomic)
+            if FileManager.default.fileExists(atPath: target.path) {
+                _ = try FileManager.default.replaceItemAt(target, withItemAt: temp)
+            } else {
+                try FileManager.default.moveItem(at: temp, to: target)
+            }
+        } catch {
+            fputs("Session persist failed: \(error)\n", stderr)
+        }
+    }
+
+    private func fileURL(for key: SessionKey) -> URL {
+        let label = safePart(key.gameID) + "-" + safePart(key.sessionID.prefix(24).description)
+        return directory.appendingPathComponent("\(label)-\(stableHash(key.gameID + "|" + key.sessionID)).json")
+    }
+
+    private func safePart(_ value: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        let mapped = value.unicodeScalars.map { allowed.contains($0) ? String($0) : "_" }.joined()
+        return String(mapped.prefix(48)).isEmpty ? "default" : String(mapped.prefix(48))
+    }
+
+    private func stableHash(_ value: String) -> String {
+        var hash: UInt64 = 1469598103934665603
+        for byte in value.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1099511628211
+        }
+        return String(format: "%016llx", hash)
     }
 
     private func normalizeOCR(_ text: String) -> String {
@@ -280,10 +469,25 @@ final class TranslationValidator {
             errors.append("META_OUTPUT_DETECTED")
         }
 
+        let promptEchoMarkers = [
+            "【格式校正要求】",
+            "上一次输出未能严格保持原文结构",
+            "请重新翻译当前 [Input]",
+            "必须逐行对应，不得合并、拆分、漏译或增加行",
+            "控制符和占位符必须逐字原样保留",
+            "[History]",
+            "[Glossary]",
+            "[Input]",
+            "[Retry]"
+        ]
+        if promptEchoMarkers.contains(where: { trimmed.contains($0) }) {
+            errors.append("PROMPT_ECHO_DETECTED")
+        }
+
         let sourceLineCount = max(1, sourceUnits.count)
         let outputLineCount = normalizedLines(trimmed).count
         if sourceLineCount != outputLineCount {
-            errors.append("LINE_COUNT_MISMATCH")
+            warnings.append("LINE_COUNT_MISMATCH")
         }
 
         let sourceChars = max(1, sourceUnits.joined().count)
@@ -298,8 +502,8 @@ final class TranslationValidator {
             warnings.append("POSSIBLE_UNTRANSLATED_TEXT_\(String(format: "%.2f", kanaRatio))")
         }
 
-        let shouldRetry = !errors.isEmpty || kanaRatio > 0.20 || ratio < 0.25 || ratio > 4.0
-        return ValidationResult(ok: !shouldRetry, errors: errors, warnings: warnings)
+        let hardFailure = !errors.isEmpty || kanaRatio > 0.20
+        return ValidationResult(ok: !hardFailure, errors: errors, warnings: warnings)
     }
 
     private func normalizedLines(_ text: String) -> [String] {
