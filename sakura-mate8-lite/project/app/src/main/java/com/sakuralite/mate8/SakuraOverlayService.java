@@ -40,10 +40,20 @@ public class SakuraOverlayService extends Service {
     private static final int NOTIFY_ID = 808;
     private static final String CHANNEL_ID = "sakura_mate8_lite";
     private static final long AUTO_INTERVAL_MS = 2000L;
-    private static final int AUTO_FP_COLS = 64;
-    private static final int AUTO_FP_ROWS = 24;
-    private static final int AUTO_PIXEL_DIFF = 18;
-    private static final float AUTO_CHANGED_RATIO = 0.025f;
+    // Low-power local change gate:
+    // L1: 17x9 grayscale dHash (153 pixel reads, 144 comparisons).
+    // L2: 32x12 grayscale MAD only when dHash is suspicious.
+    // L3: repeat after 250ms and require a stable frame before network/JPEG.
+    private static final int AUTO_DHASH_COLS = 17;
+    private static final int AUTO_DHASH_ROWS = 9;
+    private static final int AUTO_DHASH_BITS = (AUTO_DHASH_COLS - 1) * AUTO_DHASH_ROWS;
+    private static final int AUTO_DHASH_WORDS = (AUTO_DHASH_BITS + 63) / 64;
+    private static final int AUTO_DHASH_UNCHANGED_BITS = 3;
+    private static final int AUTO_MAD_COLS = 32;
+    private static final int AUTO_MAD_ROWS = 12;
+    private static final int AUTO_MAD_PIXEL_DIFF = 20;
+    private static final float AUTO_MAD_CHANGED_RATIO = 0.03f;
+    private static final float AUTO_MAD_AVERAGE_DIFF = 6.0f;
     private static final long AUTO_STABILITY_DELAY_MS = 250L;
     private static final long AUTO_FAILURE_BACKOFF_MS = 10000L;
 
@@ -86,12 +96,24 @@ public class SakuraOverlayService extends Service {
     private int oldResultVisibility;
 
     // Automatic mode is gated locally. Unchanged frames never leave the phone.
-    private int[] lastAutoFingerprint;
-    private int[] pendingAutoFingerprint;
+    private AutoSignature lastAutoSignature;
+    private AutoSignature pendingAutoSignature;
     private long autoBackoffUntil;
     private String lastDisplayedText = "";
     private String lastSuccessfulTranslation = "";
     private boolean lastDisplayedWasTranslation;
+
+    private static final class AutoSignature {
+        final long[] hashBits;
+        final long[] hashValid;
+        final int[] madSample;
+
+        AutoSignature(long[] hashBits, long[] hashValid, int[] madSample) {
+            this.hashBits = hashBits;
+            this.hashValid = hashValid;
+            this.madSample = madSample;
+        }
+    }
 
     private SharedPreferences prefs;
 
@@ -374,8 +396,8 @@ public class SakuraOverlayService extends Service {
                                 .putFloat(key + "crop_right", r)
                                 .putFloat(key + "crop_bottom", b)
                                 .apply();
-                        lastAutoFingerprint = null;
-                        pendingAutoFingerprint = null;
+                        lastAutoSignature = null;
+                        pendingAutoSignature = null;
                         hideSelectionOverlay();
                         toast((isLandscape(dm) ? "横屏" : "竖屏") + "识别区域已保存");
                     }
@@ -461,8 +483,8 @@ public class SakuraOverlayService extends Service {
         captureWidth = width;
         captureHeight = height;
         captureDensity = density;
-        lastAutoFingerprint = null;
-        pendingAutoFingerprint = null;
+        lastAutoSignature = null;
+        pendingAutoSignature = null;
 
         reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
         display = projection.createVirtualDisplay(
@@ -545,9 +567,10 @@ public class SakuraOverlayService extends Service {
                 throw new Exception("没有取得新画面");
             }
 
-            int[] fingerprint = fingerprintFromImage(image);
-            if (lastAutoFingerprint != null && !fingerprintChanged(lastAutoFingerprint, fingerprint)) {
-                pendingAutoFingerprint = null;
+            // Level 1: dHash only. Static frames usually stop here after ~153 pixel reads.
+            AutoSignature dhashOnly = dHashFromImage(image);
+            if (lastAutoSignature != null && !dHashChanged(lastAutoSignature, dhashOnly)) {
+                pendingAutoSignature = null;
                 main.post(new Runnable() {
                     @Override public void run() {
                         finishBusy();
@@ -556,11 +579,27 @@ public class SakuraOverlayService extends Service {
                 return;
             }
 
-            pendingAutoFingerprint = fingerprint;
+            // Level 2: only a suspicious dHash result pays for the 32x12 MAD sample.
+            AutoSignature candidate = new AutoSignature(
+                    dhashOnly.hashBits,
+                    dhashOnly.hashValid,
+                    madSampleFromImage(image));
 
-            // Debounce locally. A second phone-only frame must be stable before any
-            // screenshot is allowed to reach the backend. This filters transitions and
-            // animated backgrounds that would otherwise create needless traffic.
+            if (lastAutoSignature != null && !madChanged(lastAutoSignature, candidate)) {
+                // Treat this as harmless visual noise and absorb the new local baseline.
+                lastAutoSignature = candidate;
+                pendingAutoSignature = null;
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        finishBusy();
+                    }
+                });
+                return;
+            }
+
+            pendingAutoSignature = candidate;
+
+            // Level 3: a second phone-only frame must settle before any JPEG/network work.
             capture.postDelayed(new Runnable() {
                 @Override public void run() {
                     captureAutoStabilityFrame(0);
@@ -595,10 +634,12 @@ public class SakuraOverlayService extends Service {
                 throw new Exception("没有取得稳定画面");
             }
 
-            int[] second = fingerprintFromImage(image);
-            if (pendingAutoFingerprint == null
-                    || fingerprintChanged(pendingAutoFingerprint, second)) {
-                pendingAutoFingerprint = null;
+            AutoSignature second = buildAutoSignature(image);
+            if (pendingAutoSignature == null
+                    || dHashChanged(pendingAutoSignature, second)
+                    || madChanged(pendingAutoSignature, second)) {
+                // Still moving: animation/transition. Stay completely local this round.
+                pendingAutoSignature = null;
                 main.post(new Runnable() {
                     @Override public void run() {
                         finishBusy();
@@ -607,8 +648,10 @@ public class SakuraOverlayService extends Service {
                 return;
             }
 
-            pendingAutoFingerprint = second;
+            pendingAutoSignature = second;
 
+            // Stable meaningful change confirmed. Only now hide intersecting overlays,
+            // capture a clean frame, JPEG-encode it and allow it onto the LAN.
             main.post(new Runnable() {
                 @Override public void run() {
                     boolean hidden = hideAutoIntersections();
@@ -631,7 +674,7 @@ public class SakuraOverlayService extends Service {
         } catch (final Exception e) {
             main.post(new Runnable() {
                 @Override public void run() {
-                    pendingAutoFingerprint = null;
+                    pendingAutoSignature = null;
                     finishBusy();
                     handleFailure("截图失败：" + safe(e), true);
                 }
@@ -758,7 +801,11 @@ public class SakuraOverlayService extends Service {
             final byte[] jpeg = toJpeg(image);
             final boolean autoMode = pendingAutoMode;
             final boolean forceRetranslate = pendingForceRetranslate;
-            final int[] cleanFingerprint = fingerprintFromImage(image);
+            final boolean trackAutoBaseline = autoMode
+                    || prefs.getBoolean("auto_translate", false);
+            final AutoSignature cleanSignature = trackAutoBaseline
+                    ? buildAutoSignature(image)
+                    : null;
 
             main.post(new Runnable() {
                 @Override public void run() {
@@ -768,7 +815,7 @@ public class SakuraOverlayService extends Service {
 
             network.execute(new Runnable() {
                 @Override public void run() {
-                    send(jpeg, autoMode, forceRetranslate, cleanFingerprint);
+                    send(jpeg, autoMode, forceRetranslate, cleanSignature);
                 }
             });
         } catch (final Exception e) {
@@ -785,7 +832,36 @@ public class SakuraOverlayService extends Service {
         }
     }
 
-    private int[] fingerprintFromImage(Image image) {
+    private AutoSignature buildAutoSignature(Image image) {
+        AutoSignature dhash = dHashFromImage(image);
+        return new AutoSignature(dhash.hashBits, dhash.hashValid, madSampleFromImage(image));
+    }
+
+    private AutoSignature dHashFromImage(Image image) {
+        int[] gray = sampleGrayGrid(image, AUTO_DHASH_COLS, AUTO_DHASH_ROWS);
+        long[] bits = new long[AUTO_DHASH_WORDS];
+        long[] valid = new long[AUTO_DHASH_WORDS];
+
+        int bitIndex = 0;
+        for (int y = 0; y < AUTO_DHASH_ROWS; y++) {
+            int row = y * AUTO_DHASH_COLS;
+            for (int x = 0; x < AUTO_DHASH_COLS - 1; x++, bitIndex++) {
+                int left = gray[row + x];
+                int right = gray[row + x + 1];
+                if (left < 0 || right < 0) continue;
+
+                setBit(valid, bitIndex);
+                if (left > right) setBit(bits, bitIndex);
+            }
+        }
+        return new AutoSignature(bits, valid, null);
+    }
+
+    private int[] madSampleFromImage(Image image) {
+        return sampleGrayGrid(image, AUTO_MAD_COLS, AUTO_MAD_ROWS);
+    }
+
+    private int[] sampleGrayGrid(Image image, int cols, int rows) {
         int width = image.getWidth();
         int height = image.getHeight();
         Image.Plane plane = image.getPlanes()[0];
@@ -793,37 +869,41 @@ public class SakuraOverlayService extends Service {
         int pixelStride = plane.getPixelStride();
         int rowStride = plane.getRowStride();
         Rect cropRect = currentCropRect();
-
-        int[] fp = new int[AUTO_FP_COLS * AUTO_FP_ROWS];
         Rect[] masks = visibleOverlayRects();
 
-        for (int gy = 0; gy < AUTO_FP_ROWS; gy++) {
-            int y = cropRect.top + ((gy * 2 + 1) * cropRect.height()) / (AUTO_FP_ROWS * 2);
+        int[] sample = new int[cols * rows];
+
+        for (int gy = 0; gy < rows; gy++) {
+            int y = cropRect.top + ((gy * 2 + 1) * cropRect.height()) / (rows * 2);
             y = clamp(y, 0, height - 1);
 
-            for (int gx = 0; gx < AUTO_FP_COLS; gx++) {
-                int x = cropRect.left + ((gx * 2 + 1) * cropRect.width()) / (AUTO_FP_COLS * 2);
+            for (int gx = 0; gx < cols; gx++) {
+                int x = cropRect.left + ((gx * 2 + 1) * cropRect.width()) / (cols * 2);
                 x = clamp(x, 0, width - 1);
-                int index = gy * AUTO_FP_COLS + gx;
+                int index = gy * cols + gx;
 
                 if (isMaskedPoint(x, y, masks)) {
-                    fp[index] = -1;
+                    sample[index] = -1;
                     continue;
                 }
 
                 int offset = y * rowStride + x * pixelStride;
                 if (offset < 0 || offset + 2 >= buffer.limit()) {
-                    fp[index] = -1;
+                    sample[index] = -1;
                     continue;
                 }
 
                 int r = buffer.get(offset) & 0xFF;
                 int g = buffer.get(offset + 1) & 0xFF;
                 int b = buffer.get(offset + 2) & 0xFF;
-                fp[index] = (r * 77 + g * 150 + b * 29) >> 8;
+                sample[index] = (r * 77 + g * 150 + b * 29) >> 8;
             }
         }
-        return fp;
+        return sample;
+    }
+
+    private void setBit(long[] words, int bitIndex) {
+        words[bitIndex >> 6] |= 1L << (bitIndex & 63);
     }
 
     private Rect[] visibleOverlayRects() {
@@ -847,29 +927,57 @@ public class SakuraOverlayService extends Service {
         return false;
     }
 
-    private boolean fingerprintChanged(int[] previous, int[] current) {
-        if (previous == null || current == null || previous.length != current.length) return true;
+    private boolean dHashChanged(AutoSignature previous, AutoSignature current) {
+        if (previous == null || current == null
+                || previous.hashBits == null || current.hashBits == null
+                || previous.hashValid == null || current.hashValid == null
+                || previous.hashBits.length != current.hashBits.length) {
+            return true;
+        }
+
+        int comparableBits = 0;
+        int differentBits = 0;
+        for (int i = 0; i < previous.hashBits.length; i++) {
+            long common = previous.hashValid[i] & current.hashValid[i];
+            comparableBits += Long.bitCount(common);
+            differentBits += Long.bitCount((previous.hashBits[i] ^ current.hashBits[i]) & common);
+        }
+
+        if (comparableBits < 32) return true;
+
+        int threshold = Math.max(2,
+                Math.round(AUTO_DHASH_UNCHANGED_BITS * (comparableBits / (float) AUTO_DHASH_BITS)));
+        return differentBits > threshold;
+    }
+
+    private boolean madChanged(AutoSignature previous, AutoSignature current) {
+        if (previous == null || current == null
+                || previous.madSample == null || current.madSample == null
+                || previous.madSample.length != current.madSample.length) {
+            return true;
+        }
 
         int comparable = 0;
         int changed = 0;
         long totalDiff = 0;
 
-        for (int i = 0; i < previous.length; i++) {
-            int a = previous[i];
-            int b = current[i];
+        for (int i = 0; i < previous.madSample.length; i++) {
+            int a = previous.madSample[i];
+            int b = current.madSample[i];
             if (a < 0 || b < 0) continue;
 
             comparable++;
             int diff = Math.abs(a - b);
             totalDiff += diff;
-            if (diff >= AUTO_PIXEL_DIFF) changed++;
+            if (diff >= AUTO_MAD_PIXEL_DIFF) changed++;
         }
 
-        if (comparable < 80) return true;
+        if (comparable < 96) return true;
 
         float changedRatio = changed / (float) comparable;
         float averageDiff = totalDiff / (float) comparable;
-        return changedRatio >= AUTO_CHANGED_RATIO || averageDiff >= 5.0f;
+        return changedRatio >= AUTO_MAD_CHANGED_RATIO
+                || averageDiff >= AUTO_MAD_AVERAGE_DIFF;
     }
 
     private byte[] toJpeg(Image image) throws Exception {
@@ -922,7 +1030,7 @@ public class SakuraOverlayService extends Service {
     }
 
     private void send(byte[] jpeg, final boolean autoMode, final boolean forceRetranslate,
-                      final int[] cleanFingerprint) {
+                      final AutoSignature cleanSignature) {
         try {
             String gameId = prefs.getString("game_id", "default");
             String sessionId = prefs.getString("session_id", "default");
@@ -942,12 +1050,12 @@ public class SakuraOverlayService extends Service {
 
             main.post(new Runnable() {
                 @Override public void run() {
-                    if (pendingAutoFingerprint != null) {
-                        lastAutoFingerprint = pendingAutoFingerprint;
-                    } else if (cleanFingerprint != null) {
-                        lastAutoFingerprint = cleanFingerprint;
+                    if (cleanSignature != null) {
+                        lastAutoSignature = cleanSignature;
+                    } else if (pendingAutoSignature != null) {
+                        lastAutoSignature = pendingAutoSignature;
                     }
-                    pendingAutoFingerprint = null;
+                    pendingAutoSignature = null;
                     autoBackoffUntil = 0L;
                     finishBusy();
                     if (translated.changed) {
@@ -968,7 +1076,7 @@ public class SakuraOverlayService extends Service {
     private void handleFailure(String text, boolean autoMode) {
         // Runtime failures/timeouts always use the configured translation overlay style.
         // Avoid system Toasts because they can cover the game's subtitle area.
-        pendingAutoFingerprint = null;
+        pendingAutoSignature = null;
         if (autoMode) {
             autoBackoffUntil = System.currentTimeMillis() + AUTO_FAILURE_BACKOFF_MS;
         }
