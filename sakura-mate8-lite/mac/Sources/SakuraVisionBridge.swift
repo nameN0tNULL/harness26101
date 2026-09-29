@@ -529,10 +529,41 @@ final class TranslationValidator {
     }
 }
 
+struct LlamaMetrics {
+    let tokensCached: Int
+    let tokensEvaluated: Int
+    let promptMS: Double
+    let predictedTokens: Int
+    let predictedMS: Double
+
+    static let empty = LlamaMetrics(tokensCached: 0, tokensEvaluated: 0, promptMS: 0, predictedTokens: 0, predictedMS: 0)
+
+    var cacheHitRatio: Double {
+        let total = tokensCached + tokensEvaluated
+        guard total > 0 else { return 0 }
+        return Double(tokensCached) / Double(total)
+    }
+}
+
+struct TranslationContext {
+    let compactMemory: String
+    let history: [SessionHistoryEntry]
+}
+
 struct TranslationOutput {
     let text: String
     let retries: Int
     let validation: ValidationResult
+    let modelFirstMS: Int
+    let retryMS: Int
+    let validationMS: Int
+    let maxTokens: Int
+    let llama: LlamaMetrics
+}
+
+private struct ModelResult {
+    let text: String
+    let llama: LlamaMetrics
 }
 
 final class OpenAITranslator {
@@ -541,23 +572,19 @@ final class OpenAITranslator {
     private let validator = TranslationValidator()
 
     private static let systemPrompt = """
-你是一个专业的视觉小说日中翻译模型。
+你是视觉小说日中翻译模型。将输入忠实、自然地翻译成简体中文。
+要求：
+1. 保持人物关系、主客体、人称、否定、时序、数量与事实准确。
+2. 不增删、概括或二次创作；保持原文语气和内容强度，不审查或弱化。
+3. 保持输入逻辑行数、控制符、占位符和脚本标记。
+4. 结合 History 保持称呼、语气和上下文一致。
+5. 只输出最终中文译文，不要说明、分析、前后缀或 Markdown。
+"""
 
-请将日文忠实、自然、流畅地翻译成简体中文，并联系上下文正确处理人物关系、人称代词、省略成分、使役态和被动态的主语与宾语。
-
-翻译规则：
-1. 优先保证原意准确，在不改变事实信息的前提下调整中文语序，使译文符合中文母语者的自然表达。
-2. 不要机械逐字翻译。可以调整语序、连接方式和句内结构，但不得进行剧情润色、二次创作或添加原文没有的信息。
-3. 不得改变人物、动作主体、动作对象、主动/被动、否定/肯定、时间顺序、数量、身体部位、行为类型等事实信息。
-4. 原文中的成人向、色情、粗俗、暴力或其他 NSFW 内容必须忠实翻译，不审查、不删减、不打码、不概括、不弱化，也不要主动改成更含蓄或更文明的表达。
-5. 原文中的性行为描写、身体部位名称、粗口、淫语、拟声词、呻吟、喘息、羞耻或挑逗表达，应保持原本含义和语气强度。
-6. 不要因为内容露骨而跳过句子，也不要输出“此处省略”“不便翻译”等替代文本。
-7. 不擅自添加原文中没有的特殊符号、人称代词、解释、注释或评价。
-8. 不擅自增加或减少换行。输出必须与输入保持相同的逻辑行结构。
-9. 输入中的控制符、占位符、角色名、脚本标记和特殊格式必须原样保留。
-10. 使用术语表时遵守指定译名和备注；没有指定的词根据上下文选择自然且前后一致的译法。
-11. 自然化仅限语言表达层面。原文有多直接，译文保持相同程度；原文有多含蓄，译文也不要擅自变得更露骨。
-12. 只输出最终中文译文，不输出翻译说明、分析、警告、前言、后记或 Markdown 代码块。
+    private static let compactSystemPrompt = """
+你是视觉小说翻译会话压缩器。把旧的翻译历史压缩为长期翻译记忆。
+只保留人物、关系、性别/人称、称呼、地点、重要剧情事实、当前指代、固定译名、术语和稳定语言风格。
+不要续写剧情，不要添加输入中不存在的事实。输出简洁的结构化中文记忆，不要说明过程。
 """
 
     init(config: BridgeConfig) {
@@ -568,39 +595,220 @@ final class OpenAITranslator {
         self.session = URLSession(configuration: sessionConfig)
     }
 
-    func translate(units: [String], history: [String], completion: @escaping (Result<TranslationOutput, Error>) -> Void) {
-        callModel(units: units, history: history, strictRetry: false, temperature: config.temperature) { first in
+    func countInputTokens(
+        units: [String],
+        context: TranslationContext,
+        strictRetry: Bool = false,
+        completion: @escaping (Result<Int, Error>) -> Void
+    ) {
+        let messages = translationMessages(units: units, context: context, strictRetry: strictRetry)
+        var request = URLRequest(url: config.tokenCountURL)
+        request.httpMethod = "POST"
+        request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if !config.apiKey.isEmpty {
+            request.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        let payload: [String: Any] = ["model": config.model, "messages": messages]
+        do {
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
+        } catch {
+            completion(.failure(BridgeError.upstream("生成 token 计数请求失败: \(error.localizedDescription)")))
+            return
+        }
+
+        session.dataTask(with: request) { data, response, error in
+            if let error = error {
+                completion(.failure(BridgeError.upstream("llama token 计数失败: \(error.localizedDescription)")))
+                return
+            }
+            guard let http = response as? HTTPURLResponse else {
+                completion(.failure(BridgeError.upstream("llama token 计数没有 HTTP 响应")))
+                return
+            }
+            let body = data ?? Data()
+            guard (200...299).contains(http.statusCode) else {
+                let text = String(data: body, encoding: .utf8) ?? ""
+                completion(.failure(BridgeError.upstream("llama token 计数 HTTP \(http.statusCode): \(text)")))
+                return
+            }
+            do {
+                guard let root = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+                      let count = Self.intValue(root["input_tokens"]) else {
+                    throw BridgeError.upstream("llama token 计数响应缺少 input_tokens")
+                }
+                completion(.success(count))
+            } catch {
+                completion(.failure(error))
+            }
+        }.resume()
+    }
+
+    func compact(
+        existingMemory: String,
+        entries: [SessionHistoryEntry],
+        completion: @escaping (Result<String, Error>) -> Void
+    ) {
+        guard !entries.isEmpty else {
+            completion(.failure(BridgeError.upstream("没有可压缩的历史")))
+            return
+        }
+
+        let historyText = entries.map { "[Scene \($0.sceneID)] \($0.translation)" }.joined(separator: "\n")
+        let memory = existingMemory.trimmingCharacters(in: .whitespacesAndNewlines)
+        let user = """
+[Existing Memory]
+\(memory.isEmpty ? "(无)" : memory)
+
+[History To Compact]
+\(historyText)
+
+请合并为新的长期翻译记忆，尽量精炼；不要保留逐句流水账。
+"""
+        let messages: [[String: String]] = [
+            ["role": "system", "content": Self.compactSystemPrompt],
+            ["role": "user", "content": user]
+        ]
+
+        callModel(
+            url: config.compactURL,
+            model: config.compactModel,
+            messages: messages,
+            temperature: config.compactTemperature,
+            maxTokens: config.compactMaxTokens,
+            cachePrompt: false
+        ) { result in
+            switch result {
+            case .failure(let error): completion(.failure(error))
+            case .success(let model):
+                let value = model.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if value.isEmpty {
+                    completion(.failure(BridgeError.upstream("compact 返回空内容")))
+                } else {
+                    completion(.success(value))
+                }
+            }
+        }
+    }
+
+    func translate(
+        units: [String],
+        context: TranslationContext,
+        completion: @escaping (Result<TranslationOutput, Error>) -> Void
+    ) {
+        let tokenBudget = dynamicMaxTokens(units)
+        let firstStarted = DispatchTime.now()
+
+        callTranslationModel(
+            units: units,
+            context: context,
+            strictRetry: false,
+            temperature: config.temperature,
+            maxTokens: tokenBudget
+        ) { first in
+            let firstMS = self.elapsedMS(since: firstStarted)
             switch first {
             case .failure(let error):
                 completion(.failure(error))
-            case .success(let firstText):
+
+            case .success(let firstResult):
+                let firstText = firstResult.text
+                let validationStarted = DispatchTime.now()
                 let firstValidation = self.validator.validate(sourceUnits: units, output: firstText)
-                if firstValidation.ok {
-                    completion(.success(TranslationOutput(text: firstText, retries: 0, validation: firstValidation)))
+                let firstValidationMS = self.elapsedMS(since: validationStarted)
+
+                if !self.shouldRetry(firstValidation) {
+                    completion(.success(TranslationOutput(
+                        text: firstText,
+                        retries: 0,
+                        validation: firstValidation,
+                        modelFirstMS: firstMS,
+                        retryMS: 0,
+                        validationMS: firstValidationMS,
+                        maxTokens: tokenBudget,
+                        llama: firstResult.llama
+                    )))
                     return
                 }
 
-                self.callModel(units: units, history: history, strictRetry: true, temperature: self.config.retryTemperature) { second in
+                let retryStarted = DispatchTime.now()
+                self.callTranslationModel(
+                    units: units,
+                    context: context,
+                    strictRetry: true,
+                    temperature: self.config.retryTemperature,
+                    maxTokens: tokenBudget
+                ) { second in
+                    let retryMS = self.elapsedMS(since: retryStarted)
                     switch second {
-                    case .failure(let error):
-                        completion(.failure(error))
-                    case .success(let secondText):
+                    case .failure:
+                        completion(.success(TranslationOutput(
+                            text: firstText,
+                            retries: 1,
+                            validation: firstValidation,
+                            modelFirstMS: firstMS,
+                            retryMS: retryMS,
+                            validationMS: firstValidationMS,
+                            maxTokens: tokenBudget,
+                            llama: firstResult.llama
+                        )))
+
+                    case .success(let secondResult):
+                        let secondText = secondResult.text
+                        let secondValidationStarted = DispatchTime.now()
                         let secondValidation = self.validator.validate(sourceUnits: units, output: secondText)
-                        completion(.success(TranslationOutput(text: secondText, retries: 1, validation: secondValidation)))
+                        let totalValidationMS = firstValidationMS + self.elapsedMS(since: secondValidationStarted)
+
+                        let useSecond = secondValidation.ok || self.validationPenalty(secondValidation) < self.validationPenalty(firstValidation)
+                        let chosenText = useSecond ? secondText : firstText
+                        let chosenValidation = useSecond ? secondValidation : firstValidation
+                        let chosenMetrics = useSecond ? secondResult.llama : firstResult.llama
+
+                        completion(.success(TranslationOutput(
+                            text: chosenText,
+                            retries: 1,
+                            validation: chosenValidation,
+                            modelFirstMS: firstMS,
+                            retryMS: retryMS,
+                            validationMS: totalValidationMS,
+                            maxTokens: tokenBudget,
+                            llama: chosenMetrics
+                        )))
                     }
                 }
             }
         }
     }
 
-    private func callModel(
+    private func callTranslationModel(
         units: [String],
-        history: [String],
+        context: TranslationContext,
         strictRetry: Bool,
         temperature: Double,
-        completion: @escaping (Result<String, Error>) -> Void
+        maxTokens: Int,
+        completion: @escaping (Result<ModelResult, Error>) -> Void
     ) {
-        var request = URLRequest(url: config.translateURL)
+        callModel(
+            url: config.translateURL,
+            model: config.model,
+            messages: translationMessages(units: units, context: context, strictRetry: strictRetry),
+            temperature: temperature,
+            maxTokens: maxTokens,
+            cachePrompt: config.cachePrompt,
+            completion: completion
+        )
+    }
+
+    private func callModel(
+        url: URL,
+        model: String,
+        messages: [[String: String]],
+        temperature: Double,
+        maxTokens: Int,
+        cachePrompt: Bool,
+        completion: @escaping (Result<ModelResult, Error>) -> Void
+    ) {
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -608,17 +816,14 @@ final class OpenAITranslator {
             request.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
         }
 
-        let userPrompt = buildUserPrompt(units: units, history: history, strictRetry: strictRetry)
         let payload: [String: Any] = [
-            "model": config.model,
-            "messages": [
-                ["role": "system", "content": Self.systemPrompt],
-                ["role": "user", "content": userPrompt]
-            ],
+            "model": model,
+            "messages": messages,
             "temperature": temperature,
             "top_p": config.topP,
-            "max_tokens": config.maxTokens,
-            "stream": false
+            "max_tokens": maxTokens,
+            "stream": false,
+            "cache_prompt": cachePrompt
         ]
 
         do {
@@ -673,48 +878,119 @@ final class OpenAITranslator {
                 if config.stripThinkTags {
                     translated = Self.stripThink(translated)
                 }
-                completion(.success(translated))
+                completion(.success(ModelResult(text: translated, llama: Self.parseLlamaMetrics(root))))
             } catch {
                 completion(.failure(error))
             }
         }.resume()
     }
 
-    private func buildUserPrompt(units: [String], history: [String], strictRetry: Bool) -> String {
-        let historyBlock: String
-        if history.isEmpty {
-            historyBlock = ""
-        } else {
-            historyBlock = "历史翻译：\n" + history.joined(separator: "\n")
-        }
+    private func translationMessages(
+        units: [String],
+        context: TranslationContext,
+        strictRetry: Bool
+    ) -> [[String: String]] {
+        [
+            ["role": "system", "content": Self.systemPrompt],
+            ["role": "user", "content": buildUserPrompt(units: units, context: context, strictRetry: strictRetry)]
+        ]
+    }
 
-        var prompt = """
+    private func buildUserPrompt(
+        units: [String],
+        context: TranslationContext,
+        strictRetry: Bool
+    ) -> String {
+        let memory = context.compactMemory.trimmingCharacters(in: .whitespacesAndNewlines)
+        let recent = context.history.isEmpty
+            ? "(无)"
+            : context.history.map { "[Scene \($0.sceneID)] \($0.translation)" }.joined(separator: "\n")
+        let retryBlock = strictRetry
+            ? "[Retry]\n上次输出异常。仅翻译 [Input]；逐行对应，不要复述本段。\n\n"
+            : ""
+
+        return """
 [History]
-\(historyBlock)
+[Compact Memory]
+\(memory.isEmpty ? "(无)" : memory)
 
-参考以下术语表（可为空，格式为src->dst #备注）：
+[Recent History]
+\(recent)
+
 [Glossary]
+(无)
 
-根据以上术语表的对应关系和备注，结合历史剧情和上下文，将下面的文本从日文翻译成自然流畅的简体中文。
-保持原意、语气和内容强度；成人向和 NSFW 内容不得删减、审查、概括、弱化或打码。
-只输出译文，并保持原文的逻辑行数、顺序、控制符和格式：
-
-[Input]
+\(retryBlock)[Input]
 \(units.joined(separator: "\n"))
 """
+    }
 
-        if strictRetry {
-            prompt += """
+    private func shouldRetry(_ validation: ValidationResult) -> Bool {
+        if !validation.errors.isEmpty { return true }
+        return validation.warnings.contains { $0.hasPrefix("POSSIBLE_UNTRANSLATED_TEXT_") }
+    }
 
-【格式校正要求】
-上一次输出未能严格保持原文结构或仍可能包含未翻译文本。
-请重新翻译当前 [Input]。
-必须逐行对应，不得合并、拆分、漏译或增加行。
-控制符和占位符必须逐字原样保留。
-只输出译文正文。
-"""
+    private func dynamicMaxTokens(_ units: [String]) -> Int {
+        let sourceChars = max(1, units.joined().count)
+        let estimate = sourceChars * 3 + 64
+        return max(128, min(config.maxTokens, estimate))
+    }
+
+    private func elapsedMS(since start: DispatchTime) -> Int {
+        let nanos = DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds
+        return Int(nanos / 1_000_000)
+    }
+
+    private func validationPenalty(_ validation: ValidationResult) -> Int {
+        var score = 0
+        for error in validation.errors {
+            switch error {
+            case "EMPTY_OUTPUT": score += 1000
+            case "PROMPT_ECHO_DETECTED": score += 900
+            case "META_OUTPUT_DETECTED": score += 500
+            case "LINE_COUNT_MISMATCH": score += 120
+            default: score += 100
+            }
         }
-        return prompt
+        score += validation.warnings.count * 20
+        return score
+    }
+
+    private static func parseLlamaMetrics(_ root: [String: Any]) -> LlamaMetrics {
+        let timings = root["timings"] as? [String: Any] ?? [:]
+        let usage = root["usage"] as? [String: Any] ?? [:]
+        let cached = intValue(root["tokens_cached"])
+            ?? intValue(timings["cache_n"])
+            ?? intValue((usage["prompt_tokens_details"] as? [String: Any])?["cached_tokens"])
+            ?? 0
+        let evaluated = intValue(root["tokens_evaluated"])
+            ?? intValue(timings["prompt_n"])
+            ?? intValue(usage["prompt_tokens"])
+            ?? 0
+        let predicted = intValue(timings["predicted_n"])
+            ?? intValue(usage["completion_tokens"])
+            ?? 0
+        return LlamaMetrics(
+            tokensCached: cached,
+            tokensEvaluated: evaluated,
+            promptMS: doubleValue(timings["prompt_ms"]) ?? 0,
+            predictedTokens: predicted,
+            predictedMS: doubleValue(timings["predicted_ms"]) ?? 0
+        )
+    }
+
+    private static func intValue(_ value: Any?) -> Int? {
+        if let v = value as? Int { return v }
+        if let v = value as? NSNumber { return v.intValue }
+        if let v = value as? String { return Int(v) }
+        return nil
+    }
+
+    private static func doubleValue(_ value: Any?) -> Double? {
+        if let v = value as? Double { return v }
+        if let v = value as? NSNumber { return v.doubleValue }
+        if let v = value as? String { return Double(v) }
+        return nil
     }
 
     private static func stripThink(_ input: String) -> String {
