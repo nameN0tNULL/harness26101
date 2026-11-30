@@ -263,14 +263,14 @@ replace_once(
 # Remove the DeepSeek account watcher and browser-login transitions. Keep the local Host cookie auth.
 main_rel = "apps/desktop/src/main.ts"
 main_text = read(main_rel)
-watcher_start = "        stopAccount?.()\\n        const accountBackend = welcomeBackend.account\\n"
-watcher_end = "        }, (enabled) => { analyticsEnabled = enabled })\\n"
+watcher_start = "        stopAccount?.()\n        const accountBackend = welcomeBackend.account\n"
+watcher_end = "        }, (enabled) => { analyticsEnabled = enabled })\n"
 start_index = main_text.find(watcher_start)
 end_index = main_text.find(watcher_end, start_index)
 if start_index < 0 or end_index < 0:
     raise SystemExit("apps/desktop/src/main.ts: account watcher markers not found")
 end_index += len(watcher_end)
-write(main_rel, main_text[:start_index] + "        stopAccount?.()\\n        stopAccount = undefined\\n" + main_text[end_index:])
+write(main_rel, main_text[:start_index] + "        stopAccount?.()\n        stopAccount = undefined\n" + main_text[end_index:])
 
 for line in [
     "  let openedAttempt: string | undefined\n",
@@ -280,8 +280,8 @@ for line in [
     replace_once("apps/desktop/src/main.ts", line, "")
 
 main_text = read(main_rel)
-welcome_start = "    if (!enteredWorkspace && needsWelcome({ loggedIn: state.loggedIn, hasApiKey: state.hasApiKey })) {\\n"
-welcome_end = "    } else {\\n      await enterWorkspace()\\n    }"
+welcome_start = "    if (!enteredWorkspace && needsWelcome({ loggedIn: state.loggedIn, hasApiKey: state.hasApiKey })) {\n"
+welcome_end = "    } else {\n      await enterWorkspace()\n    }"
 start_index = main_text.find(welcome_start)
 end_index = main_text.find(welcome_end, start_index)
 if start_index < 0 or end_index < 0:
