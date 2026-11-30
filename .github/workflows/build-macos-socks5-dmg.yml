@@ -3,7 +3,7 @@ name: Build DeepSeek Harness macOS SOCKS5 DMG
 on:
   push:
     branches:
-      - build/macos-socks5-dmg
+      - main
   workflow_dispatch:
 
 permissions:
@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout build project
         uses: actions/checkout@v4
+        with:
+          ref: build/macos-socks5-dmg
 
       - name: Setup Node 24.22.3
         uses: actions/setup-node@v4
