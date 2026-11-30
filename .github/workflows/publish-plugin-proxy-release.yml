@@ -1,0 +1,38 @@
+name: Publish plugin-proxy macOS DMG
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download successful DMG artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api -H "Accept: application/vnd.github+json"             "/repos/${GITHUB_REPOSITORY}/actions/artifacts/15371726971/zip" > artifact.zip
+          mkdir -p dist
+          unzip -q artifact.zip -d dist
+          ls -lh dist
+
+      - name: Verify DMG checksum
+        run: |
+          set -euo pipefail
+          echo "de8cb37394bd4ef53cb38e7c64f5a70b294f0b48ce733d4770b3cb1f31a3c218  dist/DeepSeek-Harness-SOCKS5-macOS-arm64.dmg" | sha256sum -c -
+
+      - name: Publish GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="socks5-plugin-proxy-macos-arm64-2026-11-30"
+          gh release create "$tag"             --repo "$GITHUB_REPOSITORY"             --target "b2474173028a9ab8dd7d79b8e9265abd45989ce3"             --title "DeepSeek Harness SOCKS5 + plugin proxy macOS arm64"             --prerelease             --notes "Unsigned Apple Silicon build based on deepseek-ai/deepseek-harness 841f76d3c51966375ebed9b25512ebce4ac02079. Includes no-account startup, HTTP/HTTPS/SOCKS5 proxy support, and plugin installation/download proxying for pnpm/Git through the configured desktop proxy. DMG SHA-256: de8cb37394bd4ef53cb38e7c64f5a70b294f0b48ce733d4770b3cb1f31a3c218"             "dist/DeepSeek-Harness-SOCKS5-macOS-arm64.dmg#DeepSeek-Harness-SOCKS5-macOS-arm64.dmg"             "dist/SHA256SUMS.txt#SHA256SUMS.txt"
