@@ -1,0 +1,40 @@
+name: Publish SOCKS5 DMG Release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: github.event.head_commit.message == 'publish SOCKS5 DMG release'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download successful DMG artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: DeepSeek-Harness-SOCKS5-macOS-arm64
+          path: dist
+          github-token: ${{ github.token }}
+          run-id: 46386665402
+
+      - name: Verify DMG checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          cat SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+
+      - name: Publish GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="socks5-macos-arm64-2026-11-30"
+          gh release create "$tag"             dist/DeepSeek-Harness-SOCKS5-macOS-arm64.dmg             dist/SHA256SUMS.txt             --repo "$GITHUB_REPOSITORY"             --target main             --title "DeepSeek Harness SOCKS5 macOS arm64"             --notes "Unsigned Apple Silicon build based on deepseek-ai/deepseek-harness 841f76d3c51966375ebed9b25512ebce4ac02079. Includes no-account startup and HTTP/HTTPS/SOCKS5 proxy support. DMG SHA-256: ce99702060978058eb5aedd1192ce65439221ee54a5df9185071055191fc1580"             --prerelease
