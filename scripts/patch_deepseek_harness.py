@@ -418,6 +418,12 @@ async function createPackageProxy(environment: PackageProxyEnvironment): Promise
 
 replace_once(
     "apps/desktop-host/src/index.ts",
+    "async function main(): Promise<void> {",
+    package_proxy_helpers + "\nasync function main(): Promise<void> {",
+)
+
+replace_once(
+    "apps/desktop-host/src/index.ts",
     "import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'",
     "import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'\nimport { installProxyFromEnvironment, proxyEnvironmentForChild } from '@deepseek-ai/dsh-http-proxy'\nimport { Server as ProxyChainServer } from 'proxy-chain'",
 )
