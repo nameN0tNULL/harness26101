@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path.cwd()
+
+
+def read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def write(rel: str, text: str) -> None:
+    (ROOT / rel).write_text(text, encoding="utf-8")
+
+
+def replace_once(rel: str, old: str, new: str) -> None:
+    text = read(rel)
+    count = text.count(old)
+    if count != 1:
+        raise SystemExit(f"{rel}: expected exactly one occurrence, found {count}: {old[:100]!r}")
+    write(rel, text.replace(old, new, 1))
+
+
+def regex_once(rel: str, pattern: str, replacement: str) -> None:
+    text = read(rel)
+    next_text, count = re.subn(pattern, replacement, text, count=1, flags=re.S)
+    if count != 1:
+        raise SystemExit(f"{rel}: regex expected exactly one match, found {count}: {pattern[:100]!r}")
+    write(rel, next_text)
+
+
+def add_dependency(rel: str, name: str, version: str) -> None:
+    path = ROOT / rel
+    data = json.loads(path.read_text(encoding="utf-8"))
+    deps = data.setdefault("dependencies", {})
+    deps[name] = version
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+# ---- SOCKS5 support in @deepseek-ai/dsh-http-proxy ----
+replace_once(
+    "packages/util/http-proxy/src/policy.ts",
+    "const SUPPORTED_PROTOCOLS = new Set(['http:', 'https:'])",
+    "const SUPPORTED_PROTOCOLS = new Set(['http:', 'https:', 'socks:', 'socks5:'])",
+)
+replace_once(
+    "packages/util/http-proxy/src/policy.ts",
+    "const SOCKS_PROTOCOLS = new Set(['socks:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:'])",
+    "const SOCKS_PROTOCOLS = new Set(['socks4:', 'socks4a:', 'socks5h:'])\n\n/** Proxy schemes Node's NODE_USE_ENV_PROXY can parse at process startup. */\nconst NODE_ENV_PROXY_PROTOCOLS = new Set(['http:', 'https:'])",
+)
+replace_once(
+    "packages/util/http-proxy/src/policy.ts",
+    "return parsed !== null && SUPPORTED_PROTOCOLS.has(parsed.protocol)",
+    "return parsed !== null && NODE_ENV_PROXY_PROTOCOLS.has(parsed.protocol)",
+)
+replace_once(
+    "packages/util/http-proxy/src/install.ts",
+    "const { Agent, Pool, ProxyAgent } = await import('undici')",
+    "const { Agent, Pool, ProxyAgent, Socks5ProxyAgent } = await import('undici')",
+)
+replace_once(
+    "packages/util/http-proxy/src/install.ts",
+    "if (proxy !== undefined) return new ProxyAgent({ ...passed, uri: proxy, ...h2 })",
+    """if (proxy !== undefined) {
+        const protocol = new URL(proxy).protocol
+        if (protocol === 'socks:' || protocol === 'socks5:') return new Socks5ProxyAgent(proxy)
+        return new ProxyAgent({ ...passed, uri: proxy, ...h2 })
+      }""",
+)
+
+# Undici 8.13.x contains the built-in Socks5ProxyAgent.
+http_proxy_manifest = ROOT / "packages/util/http-proxy/package.json"
+http_proxy_data = json.loads(http_proxy_manifest.read_text(encoding="utf-8"))
+http_proxy_data["dependencies"]["undici"] = "8.13.1"
+http_proxy_manifest.write_text(json.dumps(http_proxy_data, indent=2) + "\n", encoding="utf-8")
+replace_once(
+    "pnpm-workspace.yaml",
+    "'undici@^8': '8.12.4'",
+    "'undici@^8': '8.13.1'",
+)
+
+# ---- Desktop proxy configuration and no-account startup ----
+add_dependency("apps/desktop/package.json", "@deepseek-ai/dsh-http-proxy", "workspace:*")
+add_dependency("apps/desktop-host/package.json", "@deepseek-ai/dsh-http-proxy", "workspace:*")
+
+replace_once(
+    "apps/desktop/src/main.ts",
+    "import { access, readFile, writeFile } from 'node:fs/promises'",
+    "import { access, mkdir, readFile, writeFile } from 'node:fs/promises'",
+)
+replace_once(
+    "apps/desktop/src/main.ts",
+    "import { WELCOME_IPC, needsWelcome, type WelcomeNotice } from './welcome-api.ts'",
+    "import type { WelcomeNotice } from './welcome-api.ts'",
+)
+replace_once(
+    "apps/desktop/src/main.ts",
+    "import { readDesktopSettings } from './settings.ts'",
+    "import { readDesktopSettings } from './settings.ts'\nimport { installProxyFromEnvironment } from '@deepseek-ai/dsh-http-proxy'",
+)
+
+proxy_helpers = r'''
+interface DesktopProxySettings {
+  readonly enabled: boolean
+  readonly proxyUrl: string
+  readonly noProxy: string
+}
+
+const DEFAULT_DESKTOP_PROXY_SETTINGS: DesktopProxySettings = {
+  enabled: false,
+  proxyUrl: 'socks5://127.0.0.1:7890',
+  noProxy: 'localhost,127.0.0.1,::1,[::1]',
+}
+
+const DESKTOP_PROXY_ENV_NAMES = [
+  'http_proxy', 'HTTP_PROXY', 'https_proxy', 'HTTPS_PROXY',
+  'all_proxy', 'ALL_PROXY', 'no_proxy', 'NO_PROXY',
+] as const
+
+function desktopProxySettingsPath(userData: string): string {
+  return join(userData, 'desktop', 'proxy.json')
+}
+
+function parseDesktopProxySettings(value: unknown): DesktopProxySettings {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('settings must be an object')
+  const input = value as Record<string, unknown>
+  if (typeof input.enabled !== 'boolean' || typeof input.proxyUrl !== 'string' || typeof input.noProxy !== 'string') {
+    throw new Error('enabled, proxyUrl, and noProxy are required')
+  }
+  const proxyUrl = input.proxyUrl.trim()
+  if (input.enabled) {
+    const url = new URL(proxyUrl)
+    if (!['http:', 'https:', 'socks:', 'socks5:'].includes(url.protocol)) {
+      throw new Error('proxyUrl must use http://, https://, socks://, or socks5://')
+    }
+  }
+  return { enabled: input.enabled, proxyUrl, noProxy: input.noProxy.trim() }
+}
+
+async function readDesktopProxySettings(userData: string): Promise<DesktopProxySettings> {
+  const path = desktopProxySettingsPath(userData)
+  try {
+    return parseDesktopProxySettings(JSON.parse(await readFile(path, 'utf8')))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      console.warn('desktop proxy: invalid settings; using direct connection', error)
+    }
+    return DEFAULT_DESKTOP_PROXY_SETTINGS
+  }
+}
+
+async function ensureDesktopProxySettingsFile(userData: string): Promise<string> {
+  const path = desktopProxySettingsPath(userData)
+  await mkdir(join(userData, 'desktop'), { recursive: true, mode: 0o700 })
+  try {
+    await access(path)
+    return path
+  } catch {
+    try {
+      await writeFile(path, `${JSON.stringify(DEFAULT_DESKTOP_PROXY_SETTINGS, null, 2)}\n`, { flag: 'wx', mode: 0o600 })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
+    return path
+  }
+}
+
+function desktopProxyEnvironment(base: NodeJS.ProcessEnv, settings: DesktopProxySettings): NodeJS.ProcessEnv {
+  const env = { ...base }
+  for (const name of DESKTOP_PROXY_ENV_NAMES) delete env[name]
+  delete env.NODE_USE_ENV_PROXY
+  if (!settings.enabled || settings.proxyUrl === '') return env
+  for (const name of ['http_proxy', 'HTTP_PROXY', 'https_proxy', 'HTTPS_PROXY', 'all_proxy', 'ALL_PROXY'] as const) {
+    env[name] = settings.proxyUrl
+  }
+  const bypass = [settings.noProxy, 'localhost', '127.0.0.1', '::1', '[::1]']
+    .flatMap(value => value.split(/[,s]+/u))
+    .map(value => value.trim())
+    .filter(value => value !== '')
+  const noProxy = [...new Set(bypass)].join(',')
+  env.no_proxy = noProxy
+  env.NO_PROXY = noProxy
+  return env
+}
+
+function publishDesktopProxyEnvironment(environment: NodeJS.ProcessEnv): void {
+  for (const name of [...DESKTOP_PROXY_ENV_NAMES, 'NODE_USE_ENV_PROXY'] as const) {
+    const value = environment[name]
+    if (value === undefined) delete process.env[name]
+    else process.env[name] = value
+  }
+}
+
+function proxyEnvironmentLookup(environment: NodeJS.ProcessEnv): { get(name: string): { value: string } | undefined } {
+  return {
+    get(name) {
+      const value = environment[name]
+      return value === undefined ? undefined : { value }
+    },
+  }
+}
+
+async function applyElectronProxy(settings: DesktopProxySettings): Promise<void> {
+  const config: Electron.ProxyConfig = !settings.enabled || settings.proxyUrl === ''
+    ? { mode: 'direct' }
+    : {
+      mode: 'fixed_servers',
+      proxyRules: settings.proxyUrl,
+      proxyBypassRules: [settings.noProxy, '<local>', 'localhost', '127.0.0.1', '[::1]']
+        .filter(value => value !== '')
+        .join(','),
+    }
+  await Promise.all([app.setProxy(config), session.defaultSession.setProxy(config)])
+  await session.defaultSession.closeAllConnections()
+}
+
+'''
+
+replace_once(
+    "apps/desktop/src/main.ts",
+    "async function main(): Promise<void> {",
+    proxy_helpers + "async function main(): Promise<void> {",
+)
+
+replace_once(
+    "apps/desktop/src/main.ts",
+    "  const desktopSettings = await readDesktopSettings(app.getPath('userData'))\n",
+    """  const desktopSettings = await readDesktopSettings(app.getPath('userData'))
+  const desktopProxySettings = await readDesktopProxySettings(app.getPath('userData'))
+  const mainProxyEnvironment = desktopProxyEnvironment(process.env, desktopProxySettings)
+  publishDesktopProxyEnvironment(mainProxyEnvironment)
+  const disposeDesktopProxy = await installProxyFromEnvironment(
+    proxyEnvironmentLookup(mainProxyEnvironment),
+    message => { console.warn(`desktop proxy: ${message}`) },
+    { allowH2: false },
+  )
+  app.once('will-quit', () => {
+    void disposeDesktopProxy().catch((error: unknown) => { console.error('desktop proxy: cleanup failed', error) })
+  })
+  await applyElectronProxy(desktopProxySettings)
+""",
+)
+
+replace_once(
+    "apps/desktop/src/main.ts",
+    "  let hostEnvironment: NodeJS.ProcessEnv = process.env\n  const prepareHostEnvironment = async (): Promise<void> => { hostEnvironment = await loginShell }",
+    """  let hostEnvironment: NodeJS.ProcessEnv = desktopProxyEnvironment(process.env, desktopProxySettings)
+  const prepareHostEnvironment = async (): Promise<void> => {
+    hostEnvironment = desktopProxyEnvironment(await loginShell, desktopProxySettings)
+  }""",
+)
+
+replace_once(
+    "apps/desktop/src/main.ts",
+    "      environment: { ...hostEnvironment, DSH_CLIENT_VERSION: desktopClientVersion() },",
+    "      environment: { ...hostEnvironment, DSH_TELEMETRY_MODE: 'DISABLED', DSH_CLIENT_VERSION: desktopClientVersion() },",
+)
+
+# Remove the DeepSeek account watcher and browser-login transitions. Keep the local Host cookie auth.
+regex_once(
+    "apps/desktop/src/main.ts",
+    r"""        stopAccount?.()
+        const accountBackend = welcomeBackend.account
+        stopAccount = accountBackend.watch((state) => {.*?
+        }, (enabled) => { analyticsEnabled = enabled })
+""",
+    """        stopAccount?.()
+        stopAccount = undefined
+""",
+)
+
+for line in [
+    "  let openedAttempt: string | undefined\n",
+    "  let returnedAttempt: string | undefined\n",
+    "  let previousAccountStatus: string | undefined\n",
+]:
+    replace_once("apps/desktop/src/main.ts", line, "")
+
+regex_once(
+    "apps/desktop/src/main.ts",
+    r"""    if (!enteredWorkspace && needsWelcome({ loggedIn: state.loggedIn, hasApiKey: state.hasApiKey })) {.*?
+    } else {
+      await enterWorkspace()
+    }""",
+    "    await enterWorkspace()",
+)
+
+menu_helpers = r'''
+  const openProxySettingsFile = async (): Promise<void> => {
+    const path = await ensureDesktopProxySettingsFile(app.getPath('userData'))
+    const zh = currentDesktopLocale().id === 'zh-CN'
+    const answer = await dialog.showMessageBox({
+      type: 'info',
+      title: zh ? '代理设置' : 'Proxy Settings',
+      message: zh ? '编辑代理配置文件，保存后重启应用生效。' : 'Edit the proxy configuration file, save it, then restart the app.',
+      detail: zh
+        ? '支持 http://、https://、socks:// 和 socks5://。本机 localhost/127.0.0.1/::1 始终直连。'
+        : 'Supports http://, https://, socks:// and socks5://. localhost/127.0.0.1/::1 always bypass the proxy.',
+      buttons: [zh ? '打开配置' : 'Open Configuration', zh ? '取消' : 'Cancel'],
+      defaultId: 0,
+      cancelId: 1,
+    })
+    if (answer.response !== 0) return
+    const failure = await shell.openPath(path)
+    if (failure !== '') throw new Error(`desktop proxy: could not open settings: ${failure}`)
+  }
+
+'''
+replace_once(
+    "apps/desktop/src/main.ts",
+    "  const applicationItems = (): MenuItemConstructorOptions[] => [",
+    menu_helpers + "  const applicationItems = (): MenuItemConstructorOptions[] => [",
+)
+
+replace_once(
+    "apps/desktop/src/main.ts",
+    """    shortcuts.settingsMenuItem(currentDesktopLocale().messages.settingsMenu,
+      enteredWorkspace && !isMandatory(), () => { focusPrimaryWindow() }),
+    { type: 'separator' },""",
+    """    shortcuts.settingsMenuItem(currentDesktopLocale().messages.settingsMenu,
+      enteredWorkspace && !isMandatory(), () => { focusPrimaryWindow() }),
+    { label: currentDesktopLocale().id === 'zh-CN' ? '代理设置…' : 'Proxy Settings…',
+      click: () => { void openProxySettingsFile().catch((error: unknown) => { console.error(error) }) } },
+    { label: currentDesktopLocale().id === 'zh-CN' ? '重启以应用代理' : 'Restart to Apply Proxy',
+      click: () => { if (!quitting) { app.relaunch(); quitWithoutConfirmation() } } },
+    { type: 'separator' },""",
+)
+
+# ---- Desktop Host installs the same proxy policy before plugins/LLM transports load ----
+replace_once(
+    "apps/desktop-host/src/index.ts",
+    "import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'",
+    "import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'\nimport { installProxyFromEnvironment } from '@deepseek-ai/dsh-http-proxy'",
+)
+replace_once(
+    "apps/desktop-host/src/index.ts",
+    """  const application = runProfile({
+    environment: loadLayeredEnv('dsh'),""",
+    """  const environment = loadLayeredEnv('dsh')
+  const disposeProxy = await installProxyFromEnvironment(
+    environment,
+    message => { console.error(`desktop-host proxy: ${message}`) },
+    { allowH2: false },
+  )
+  const application = runProfile({
+    environment,""",
+)
+replace_once(
+    "apps/desktop-host/src/index.ts",
+    "    await running?.shutdown.shutdown(0)\n    await send({ type: 'shutdown-complete' })",
+    "    await running?.shutdown.shutdown(0)\n    await disposeProxy()\n    await send({ type: 'shutdown-complete' })",
+)
+
+print("Applied macOS no-login + HTTP/HTTPS/SOCKS5 proxy patch.")
