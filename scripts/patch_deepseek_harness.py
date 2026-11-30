@@ -86,6 +86,7 @@ replace_once(
 # ---- Desktop proxy configuration and no-account startup ----
 add_dependency("apps/desktop/package.json", "@deepseek-ai/dsh-http-proxy", "workspace:*")
 add_dependency("apps/desktop-host/package.json", "@deepseek-ai/dsh-http-proxy", "workspace:*")
+add_dependency("apps/desktop-host/package.json", "proxy-chain", "3.0.3")
 
 replace_once(
     "apps/desktop/src/main.ts",
@@ -332,10 +333,93 @@ replace_once(
 )
 
 # ---- Desktop Host installs the same proxy policy before plugins/LLM transports load ----
+
+package_proxy_helpers = r'''
+interface PackageProxy {
+  readonly env: Readonly<Record<string, string>>
+  close(): Promise<void>
+}
+
+interface PackageProxyEnvironment {
+  get(name: string): { readonly value: string } | undefined
+}
+
+function packageProxyValue(environment: PackageProxyEnvironment, ...names: string[]): string | undefined {
+  for (const name of names) {
+    const value = environment.get(name)?.value.trim()
+    if (value !== undefined && value !== '') return value
+  }
+  return undefined
+}
+
+/**
+ * Plugin installation is a separate network path: Desktop Host launches bundled pnpm,
+ * which may launch Git and lifecycle Node scripts. A SOCKS desktop proxy is therefore
+ * exposed as a loopback HTTP proxy chained to the configured SOCKS server.
+ */
+async function createPackageProxy(environment: PackageProxyEnvironment): Promise<PackageProxy> {
+  const inherited = proxyEnvironmentForChild()
+  const output: Record<string, string> = {}
+  for (const [name, value] of Object.entries(inherited)) {
+    if (value !== undefined) output[name] = value
+  }
+
+  const originalProxy = inherited.https_proxy ?? inherited.HTTPS_PROXY
+    ?? inherited.http_proxy ?? inherited.HTTP_PROXY
+    ?? packageProxyValue(environment, 'all_proxy', 'ALL_PROXY')
+  const noProxy = inherited.no_proxy ?? inherited.NO_PROXY
+    ?? packageProxyValue(environment, 'no_proxy', 'NO_PROXY')
+    ?? 'localhost,127.0.0.1,::1,[::1]'
+
+  let packageProxy = originalProxy
+  let bridge: ProxyChainServer | undefined
+  if (originalProxy !== undefined) {
+    const protocol = new URL(originalProxy).protocol
+    if (protocol === 'socks:' || protocol === 'socks5:') {
+      bridge = new ProxyChainServer({
+        host: '127.0.0.1',
+        port: 0,
+        prepareRequestFunction: () => ({
+          requestAuthentication: false,
+          upstreamProxyUrl: originalProxy,
+        }),
+      })
+      await bridge.listen()
+      packageProxy = 'http://127.0.0.1:' + String(bridge.port)
+    }
+  }
+
+  if (packageProxy !== undefined) {
+    for (const name of ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy']) {
+      output[name] = packageProxy
+    }
+    output.NO_PROXY = noProxy
+    output.no_proxy = noProxy
+    output.NODE_USE_ENV_PROXY = '1'
+    output.PNPM_CONFIG_HTTP_PROXY = packageProxy
+    output.PNPM_CONFIG_HTTPS_PROXY = packageProxy
+    output.PNPM_CONFIG_NO_PROXY = noProxy
+    output.pnpm_config_http_proxy = packageProxy
+    output.pnpm_config_https_proxy = packageProxy
+    output.pnpm_config_no_proxy = noProxy
+  }
+
+  let closed = false
+  return {
+    env: output,
+    async close() {
+      if (closed) return
+      closed = true
+      if (bridge !== undefined) await bridge.close(true)
+    },
+  }
+}
+'''
+
 replace_once(
     "apps/desktop-host/src/index.ts",
     "import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'",
-    "import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'\nimport { installProxyFromEnvironment } from '@deepseek-ai/dsh-http-proxy'",
+    "import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'\nimport { installProxyFromEnvironment, proxyEnvironmentForChild } from '@deepseek-ai/dsh-http-proxy'\nimport { Server as ProxyChainServer } from 'proxy-chain'",
 )
 replace_once(
     "apps/desktop-host/src/index.ts",
@@ -347,13 +431,30 @@ replace_once(
     message => { console.error(`desktop-host proxy: ${message}`) },
     { allowH2: false },
   )
+  const packageProxy = await createPackageProxy(environment)
   const application = runProfile({
     environment,""",
 )
+
+replace_once(
+    "apps/desktop-host/src/index.ts",
+    """        env: {
+          ELECTRON_RUN_AS_NODE: '1',
+          DSH_DESKTOP_NODE_EXECUTABLE: process.execPath,
+          PATH: `${nodeBin ?? ''}${delimiter}${process.env.PATH ?? ''}`,
+        },""",
+    """        env: {
+          ...packageProxy.env,
+          ELECTRON_RUN_AS_NODE: '1',
+          DSH_DESKTOP_NODE_EXECUTABLE: process.execPath,
+          PATH: `${nodeBin ?? ''}${delimiter}${process.env.PATH ?? ''}`,
+        },""",
+)
+
 replace_once(
     "apps/desktop-host/src/index.ts",
     "    await running?.shutdown.shutdown(0)\n    await send({ type: 'shutdown-complete' })",
-    "    await running?.shutdown.shutdown(0)\n    await disposeProxy()\n    await send({ type: 'shutdown-complete' })",
+    "    await running?.shutdown.shutdown(0)\n    await packageProxy.close()\n    await disposeProxy()\n    await send({ type: 'shutdown-complete' })",
 )
 
-print("Applied macOS no-login + HTTP/HTTPS/SOCKS5 proxy patch.")
+print("Applied macOS no-login + HTTP/HTTPS/SOCKS5 proxy patch, including plugin downloads.")
