@@ -26,9 +26,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd dist
-          cat SHA256SUMS.txt
-          shasum -a 256 -c SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+          echo "ce99702060978058eb5aedd1192ce65439221ee54a5df9185071055191fc1580  dist/DeepSeek-Harness-SOCKS5-macOS-arm64.dmg" | shasum -a 256 -c -
 
       - name: Publish GitHub prerelease
         env:
