@@ -1,0 +1,83 @@
+name: Build DeepSeek Harness macOS SOCKS5 DMG
+
+on:
+  push:
+    branches:
+      - build/macos-socks5-dmg
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 180
+    env:
+      UPSTREAM_SHA: 841f76d3c51966375ebed9b25512ebce4ac02079
+      CI: "true"
+    steps:
+      - name: Checkout build project
+        uses: actions/checkout@v4
+
+      - name: Setup Node 24.22.3
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+
+      - name: Setup pnpm 11.28.5
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+          run_install: false
+
+      - name: Clone pinned DeepSeek Harness
+        run: |
+          git clone https://github.com/deepseek-ai/deepseek-harness.git upstream
+          cd upstream
+          git checkout "$UPSTREAM_SHA"
+          git submodule update --init --recursive
+
+      - name: Apply no-login and SOCKS5 patch
+        run: |
+          python3 scripts/patch_deepseek_harness.py upstream
+          cd upstream
+          git diff --check
+          git diff --stat
+
+      - name: Install workspace
+        working-directory: upstream
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Build unsigned Apple Silicon DMG
+        working-directory: upstream
+        run: pnpm run package:desktop:mac:arm64:unsigned
+
+      - name: Prepare DMG artifact
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          dmg="$(find upstream/apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts -maxdepth 1 -name '*.dmg' -print -quit)"
+          test -n "$dmg"
+          cp "$dmg" dist/DeepSeek-Harness-SOCKS5-macOS-arm64.dmg
+          shasum -a 256 dist/DeepSeek-Harness-SOCKS5-macOS-arm64.dmg > dist/SHA256SUMS.txt
+          ls -lh dist
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeepSeek-Harness-SOCKS5-macOS-arm64
+          path: |
+            dist/DeepSeek-Harness-SOCKS5-macOS-arm64.dmg
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload packaging diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaging-diagnostics
+          path: upstream/apps/desktop/.desktop-build/packaging-runs
+          if-no-files-found: ignore
+          retention-days: 7
