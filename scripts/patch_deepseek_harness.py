@@ -366,7 +366,7 @@ async function createPackageProxy(environment: PackageProxyEnvironment): Promise
 
   const originalProxy = inherited.https_proxy ?? inherited.HTTPS_PROXY
     ?? inherited.http_proxy ?? inherited.HTTP_PROXY
-    ?? packageProxyValue(environment, 'all_proxy', 'ALL_PROXY')
+    ?? packageProxyValue(environment, 'https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY')
   const noProxy = inherited.no_proxy ?? inherited.NO_PROXY
     ?? packageProxyValue(environment, 'no_proxy', 'NO_PROXY')
     ?? 'localhost,127.0.0.1,::1,[::1]'
@@ -432,12 +432,17 @@ replace_once(
     """  const application = runProfile({
     environment: loadLayeredEnv('dsh'),""",
     """  const environment = loadLayeredEnv('dsh')
+  // Create the child-process bridge before installing the Host dispatcher. The proxy library snapshots
+  // process.env when it installs and later scrubbedParentEnv() restores that snapshot for Git children.
+  // Publishing the bridge first makes plugin-market repository Git, plugin-manager ls-remote, pnpm Git
+  // clones, and lifecycle Node children all inherit the same HTTP -> SOCKS5 route.
+  const packageProxy = await createPackageProxy(environment)
+  for (const [name, value] of Object.entries(packageProxy.env)) process.env[name] = value
   const disposeProxy = await installProxyFromEnvironment(
     environment,
     message => { console.error(`desktop-host proxy: ${message}`) },
     { allowH2: false },
   )
-  const packageProxy = await createPackageProxy(environment)
   const application = runProfile({
     environment,""",
 )
