@@ -332,6 +332,88 @@ replace_once(
     { type: 'separator' },""",
 )
 
+
+# ---- Force every Git subprocess used by plugin install/market through the effective child proxy ----
+
+git_proxy_helper = r'''
+function forceGitProxy(environment: Record<string, string>): void {
+  const proxy = environment.https_proxy ?? environment.HTTPS_PROXY
+    ?? environment.http_proxy ?? environment.HTTP_PROXY
+    ?? environment.all_proxy ?? environment.ALL_PROXY
+  if (proxy === undefined || proxy.trim() === '') return
+  // GIT_CONFIG_COUNT/KEY/VALUE is Git's command-scope config, equivalent to -c.
+  // It is added after scrubbedParentEnv(), so the scrubber cannot split the indexed group.
+  environment.GIT_CONFIG_COUNT = '1'
+  environment.GIT_CONFIG_KEY_0 = 'http.proxy'
+  environment.GIT_CONFIG_VALUE_0 = proxy
+}
+'''
+
+replace_once(
+    "packages/boot/plugin-manager/src/github-connection.ts",
+    "export interface GithubConnectionFailure extends PackageResult {",
+    git_proxy_helper + "\\nexport interface GithubConnectionFailure extends PackageResult {",
+)
+replace_once(
+    "packages/boot/plugin-manager/src/github-connection.ts",
+    """  const [command, ...args] = argv
+  try {
+    const result = await execa(command, args, {
+      cwd: dir,
+      env: {
+        ...scrubbedParentEnv(), ...options.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0',
+        GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never',
+      },""",
+    """  const [command, ...args] = argv
+  try {
+    const gitEnvironment = {
+      ...scrubbedParentEnv(), ...options.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0',
+      GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never',
+    }
+    forceGitProxy(gitEnvironment)
+    const result = await execa(command, args, {
+      cwd: dir,
+      env: gitEnvironment,""",
+)
+
+replace_once(
+    "packages/boot/plugin-manager/src/git-transport.ts",
+    "/** Deadline and cancellation for each read-only access probe. */",
+    git_proxy_helper + "\\n/** Deadline and cancellation for each read-only access probe. */",
+)
+replace_once(
+    "packages/boot/plugin-manager/src/git-transport.ts",
+    """  const result = await execa('git', ['-c', 'core.askPass=', 'ls-remote', '--exit-code', '--', repository, 'HEAD'], {
+    cwd: dir,
+    env: {
+      ...scrubbedParentEnv(), ...options.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never',
+      GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never',
+    },""",
+    """  const gitEnvironment = {
+    ...scrubbedParentEnv(), ...options.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never',
+    GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never',
+  }
+  forceGitProxy(gitEnvironment)
+  const result = await execa('git', ['-c', 'core.askPass=', 'ls-remote', '--exit-code', '--', repository, 'HEAD'], {
+    cwd: dir,
+    env: gitEnvironment,""",
+)
+
+replace_once(
+    "packages/boot/plugin-market/src/repository-cache.ts",
+    "/** Wait for the previous operation without making it responsible for this read's deadline. */",
+    git_proxy_helper + "\\n/** Wait for the previous operation without making it responsible for this read's deadline. */",
+)
+replace_once(
+    "packages/boot/plugin-market/src/repository-cache.ts",
+    """    const env = gitEnv()
+    // The allowlist also applies after Git rewrites the URL and to lazy object downloads.""",
+    """    const env = gitEnv()
+    forceGitProxy(env)
+    // The allowlist also applies after Git rewrites the URL and to lazy object downloads.""",
+)
+
+
 # ---- Desktop Host installs the same proxy policy before plugins/LLM transports load ----
 
 package_proxy_helpers = r'''
