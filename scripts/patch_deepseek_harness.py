@@ -550,4 +550,169 @@ replace_once(
     "    await running?.shutdown.shutdown(0)\n    await packageProxy.close()\n    await disposeProxy()\n    await send({ type: 'shutdown-complete' })",
 )
 
+
+# ---- Per-LLM provider proxy switch: transport/runtime ----
+add_dependency("packages/llm/llm-pi-ai/package.json", "@deepseek-ai/dsh-http-proxy", "workspace:*")
+add_dependency("packages/llm/llm-deepseek/package.json", "@deepseek-ai/dsh-http-proxy", "workspace:*")
+
+replace_once(
+    "packages/util/http-proxy/src/install.ts",
+    "const DIRECT_ROUTE: ProxyRoute = { proxied: false }",
+    """const DIRECT_ROUTE: ProxyRoute = { proxied: false }
+
+/** One process-lifetime direct dispatcher used by provider requests that explicitly bypass the desktop proxy. */
+let directDispatcher: Dispatcher | undefined
+
+/**
+ * Fetch without the process-wide proxy policy. The explicit dispatcher wins over Undici's global dispatcher,
+ * so one LLM provider can connect directly while other Harness traffic keeps using the desktop proxy.
+ */
+export const directFetch: typeof globalThis.fetch = async (input, init) => {
+  if (directDispatcher === undefined) {
+    const { Agent } = await import('undici')
+    directDispatcher = new Agent()
+  }
+  return await globalThis.fetch(input, {
+    ...init,
+    dispatcher: directDispatcher,
+  } as RequestInit & { dispatcher: Dispatcher })
+}""",
+)
+replace_once(
+    "packages/util/http-proxy/src/index.ts",
+    "  createRouteDispatcher,\n  installProxyFromEnvironment,",
+    "  createRouteDispatcher,\n  directFetch,\n  installProxyFromEnvironment,",
+)
+
+replace_once(
+    "packages/llm/llm-pi-ai/src/config.ts",
+    "  /** Endpoint for this route's models; defaults to the installed catalog's endpoint. */\n  baseURL?: string",
+    """  /** Endpoint for this route's models; defaults to the installed catalog's endpoint. */
+  baseURL?: string
+  /** Whether this provider uses the Desktop outbound proxy. Defaults to true; false forces this provider direct. */
+  useProxy?: boolean""",
+)
+replace_once(
+    "packages/llm/llm-pi-ai/src/config.ts",
+    "  baseURL: z.string(),\n  models: z.array(modelProfile),",
+    "  baseURL: z.string(),\n  useProxy: z.boolean().default(true),\n  models: z.array(modelProfile),",
+)
+replace_once(
+    "packages/llm/llm-pi-ai/src/adapter.ts",
+    "import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'",
+    "import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'\nimport { directFetch } from '@deepseek-ai/dsh-http-proxy'",
+)
+replace_once(
+    "packages/llm/llm-pi-ai/src/adapter.ts",
+    """  return {
+    ...apiKey === undefined ? {} : { apiKey },""",
+    """  return {
+    ...profile.useProxy === false ? {
+      fetch: directFetch,
+      env: { NO_PROXY: '*', no_proxy: '*' },
+    } : {},
+    ...apiKey === undefined ? {} : { apiKey },""",
+)
+
+replace_once(
+    "packages/llm/llm-pi-ai/src/discovery.ts",
+    "import { attributionHeaders } from '@deepseek-ai/dsh-llm'",
+    "import { attributionHeaders } from '@deepseek-ai/dsh-llm'\nimport { directFetch } from '@deepseek-ai/dsh-http-proxy'",
+)
+replace_once(
+    "packages/llm/llm-pi-ai/src/discovery.ts",
+    """export interface StoredModelDiscoveryProfile {
+  /** Deployment headers configured on the named route. */
+  readonly headers: Readonly<Record<string, string>> | undefined
+  /** Resolve the named route's credential only when the draft carries none. */
+  readonly resolveApiKey: () => Promise<string | undefined>
+}""",
+    """export interface StoredModelDiscoveryProfile {
+  /** Deployment headers configured on the named route. */
+  readonly headers: Readonly<Record<string, string>> | undefined
+  /** Whether this saved provider uses the Desktop proxy. */
+  readonly useProxy: boolean
+  /** Resolve the named route's credential only when the draft carries none. */
+  readonly resolveApiKey: () => Promise<string | undefined>
+}""",
+)
+replace_once(
+    "packages/llm/llm-pi-ai/src/discovery.ts",
+    "    response = await fetch(url, {",
+    "    const requestFetch = stored?.useProxy === false ? directFetch : fetch\n    response = await requestFetch(url, {",
+)
+replace_once(
+    "packages/llm/llm-pi-ai/src/index.ts",
+    """    return {
+      headers: profile.headers,
+      resolveApiKey: () => resolveApiKey(provider, profile),
+    }""",
+    """    return {
+      headers: profile.headers,
+      useProxy: profile.useProxy !== false,
+      resolveApiKey: () => resolveApiKey(provider, profile),
+    }""",
+)
+
+replace_once(
+    "packages/llm/llm-deepseek/src/config.ts",
+    """  /** Endpoint base; falls back to $DEEPSEEK_BASE_URL from a trusted environment layer, then the public API. */
+  baseURL: Volatile<string | undefined>""",
+    """  /** Endpoint base; falls back to $DEEPSEEK_BASE_URL from a trusted environment layer, then the public API. */
+  baseURL: Volatile<string | undefined>
+  /** Whether this provider uses the Desktop outbound proxy. Defaults to true; false forces this provider direct. */
+  useProxy: Volatile<boolean>""",
+)
+replace_once(
+    "packages/llm/llm-deepseek/src/config.ts",
+    "  baseURL: z.string().volatile(),\n  thinking:",
+    "  baseURL: z.string().volatile(),\n  useProxy: z.boolean().default(true).volatile(),\n  thinking:",
+)
+replace_once(
+    "packages/llm/llm-deepseek/src/config.ts",
+    """  return {
+    baseURL,
+    defaults:""",
+    """  return {
+    baseURL,
+    useProxy: config.useProxy ?? true,
+    defaults:""",
+)
+replace_once(
+    "packages/llm/llm-deepseek/src/types.ts",
+    """  /** Messages API root; custom paths remain unchanged. */
+  baseURL: string""",
+    """  /** Messages API root; custom paths remain unchanged. */
+  baseURL: string
+  /** Whether model and Files API HTTP requests use the process-wide Desktop proxy. */
+  useProxy: boolean""",
+)
+replace_once(
+    "packages/llm/llm-deepseek/src/adapter.ts",
+    "import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'",
+    "import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'\nimport { directFetch } from '@deepseek-ai/dsh-http-proxy'",
+)
+replace_once(
+    "packages/llm/llm-deepseek/src/adapter.ts",
+    """export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapter {
+  private readonly files: DeepSeekFileStore""",
+    """export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapter {
+  private readonly files: DeepSeekFileStore
+  private readonly directFiles = new DeepSeekFileStore({ fetch: directFetch })""",
+)
+replace_once(
+    "packages/llm/llm-deepseek/src/adapter.ts",
+    """      const files = new RequestFiles(this.files, {
+        baseURL: connection.baseURL, headers: auth.headers,
+      },""",
+    """      const files = new RequestFiles(connection.useProxy ? this.files : this.directFiles, {
+        baseURL: connection.baseURL, headers: auth.headers,
+      },""",
+)
+replace_once(
+    "packages/llm/llm-deepseek/src/adapter.ts",
+    "        const response = await fetch(",
+    "        const requestFetch = connection.useProxy ? fetch : directFetch\n        const response = await requestFetch(",
+)
+
 print("Applied macOS no-login + HTTP/HTTPS/SOCKS5 proxy patch, including plugin downloads.")
