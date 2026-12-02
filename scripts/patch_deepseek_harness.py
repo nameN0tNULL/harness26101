@@ -779,6 +779,16 @@ replace_once(
 )
 replace_once(
     "packages/experimental/browser-use-runtime/src/mcp.ts",
+    "export const BrowserMcpConfig: Schema<BrowserMcpAttachConfig | (Omit<BrowserMcpLaunchConfig, 'headless'> & { headless?: boolean }), BrowserMcpConfig> = Schema.union([",
+    """export const BrowserMcpConfig: Schema<
+  | (Omit<BrowserMcpAttachConfig, 'useProxy'> & { useProxy?: boolean })
+  | (Omit<BrowserMcpLaunchConfig, 'headless' | 'useProxy'> & { headless?: boolean; useProxy?: boolean }),
+  BrowserMcpConfig
+> = Schema.union([""",
+)
+
+replace_once(
+    "packages/experimental/browser-use-runtime/src/mcp.ts",
     """    mode: Schema.const('launch').required(),
     headless: Schema.boolean().default(true),
     executablePath:""",
