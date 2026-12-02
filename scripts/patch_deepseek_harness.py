@@ -741,7 +741,7 @@ replace_once(
 locale_replacements = [
     ("  customized: 'Advanced settings',", "  customized: 'Advanced settings',\n  useProxy: 'Use proxy',\n  useProxyHint: 'When enabled, this provider uses the Desktop proxy. Turn it off to force direct LLM requests.',"),
     ("  customized: '高级设置',", "  customized: '高级设置',\n  useProxy: '使用代理',\n  useProxyHint: '开启后该提供商的 LLM 请求走桌面代理；关闭后强制直连。',"),
-    ("  customized: '詳細設定',", "  customized: '詳細設定',\n  useProxy: 'プロキシを使用',\n  useProxyHint: '有効にするとこのプロバイダーはデスクトップのプロキシを使用し、無効にすると直接接続します。',"),
+    ("  'customized': '詳細設定',", "  'customized': '詳細設定',\n  useProxy: 'プロキシを使用',\n  useProxyHint: '有効にするとこのプロバイダーはデスクトップのプロキシを使用し、無効にすると直接接続します。',"),
     ("  customized: 'Configuración avanzada',", "  customized: 'Configuración avanzada',\n  useProxy: 'Usar proxy',\n  useProxyHint: 'Si está activado, este proveedor usa el proxy de Desktop; desactívelo para conectar directamente.',"),
     ("  customized: 'Paramètres avancés',", "  customized: 'Paramètres avancés',\n  useProxy: 'Utiliser le proxy',\n  useProxyHint: 'Activé, ce fournisseur utilise le proxy Desktop ; désactivez-le pour une connexion directe.',"),
     ("  customized: 'Erweiterte Einstellungen',", "  customized: 'Erweiterte Einstellungen',\n  useProxy: 'Proxy verwenden',\n  useProxyHint: 'Aktiviert nutzt dieser Anbieter den Desktop-Proxy; deaktivieren erzwingt eine Direktverbindung.',"),
