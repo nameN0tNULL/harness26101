@@ -715,4 +715,41 @@ replace_once(
     "        const requestFetch = connection.useProxy ? fetch : directFetch\n        const response = await requestFetch(",
 )
 
+
+# ---- Per-LLM provider proxy switch: Models UI ----
+replace_once(
+    "packages/client/ui-settings-models/src/client/ProviderEditor.tsx",
+    """              <FoldSection title={t('customized')} open={customizedOpen} onToggle={setCustomizedOpen}>
+                {/* The name and the protocol are the create card's two remaining""",
+    """              <FoldSection title={t('customized')} open={customizedOpen} onToggle={setCustomizedOpen}>
+                <div className={styles['field']}>
+                  <label className={styles['candidateLabel']}>
+                    <input
+                      type="checkbox"
+                      checked={schema.getPath(draft, ['useProxy']) !== false}
+                      aria-label={t('useProxy')}
+                      disabled={disabled}
+                      onChange={(event) => { setField('useProxy', event.target.checked) }}
+                    />
+                    <span>{t('useProxy')}</span>
+                  </label>
+                  <span className={styles['advancedHint']}>{t('useProxyHint')}</span>
+                </div>
+                {/* The name and the protocol are the create card's two remaining""",
+)
+
+locale_replacements = [
+    ("  customized: 'Advanced settings',", "  customized: 'Advanced settings',\n  useProxy: 'Use proxy',\n  useProxyHint: 'When enabled, this provider uses the Desktop proxy. Turn it off to force direct LLM requests.',"),
+    ("  customized: '高级设置',", "  customized: '高级设置',\n  useProxy: '使用代理',\n  useProxyHint: '开启后该提供商的 LLM 请求走桌面代理；关闭后强制直连。',"),
+    ("  customized: '詳細設定',", "  customized: '詳細設定',\n  useProxy: 'プロキシを使用',\n  useProxyHint: '有効にするとこのプロバイダーはデスクトップのプロキシを使用し、無効にすると直接接続します。',"),
+    ("  customized: 'Configuración avanzada',", "  customized: 'Configuración avanzada',\n  useProxy: 'Usar proxy',\n  useProxyHint: 'Si está activado, este proveedor usa el proxy de Desktop; desactívelo para conectar directamente.',"),
+    ("  customized: 'Paramètres avancés',", "  customized: 'Paramètres avancés',\n  useProxy: 'Utiliser le proxy',\n  useProxyHint: 'Activé, ce fournisseur utilise le proxy Desktop ; désactivez-le pour une connexion directe.',"),
+    ("  customized: 'Erweiterte Einstellungen',", "  customized: 'Erweiterte Einstellungen',\n  useProxy: 'Proxy verwenden',\n  useProxyHint: 'Aktiviert nutzt dieser Anbieter den Desktop-Proxy; deaktivieren erzwingt eine Direktverbindung.',"),
+    ("  customized: 'Дополнительные настройки',", "  customized: 'Дополнительные настройки',\n  useProxy: 'Использовать прокси',\n  useProxyHint: 'Если включено, провайдер использует прокси Desktop; выключите для прямого соединения.',"),
+    ("  customized: 'Configurações avançadas',", "  customized: 'Configurações avançadas',\n  useProxy: 'Usar proxy',\n  useProxyHint: 'Quando ativado, este provedor usa o proxy do Desktop; desative para conexão direta.',"),
+]
+for old, new in locale_replacements:
+    replace_once("packages/client/ui-settings-models/src/client/locales.ts", old, new)
+
+
 print("Applied macOS no-login + HTTP/HTTPS/SOCKS5 proxy patch, including plugin downloads.")
