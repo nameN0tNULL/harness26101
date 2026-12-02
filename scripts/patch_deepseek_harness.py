@@ -729,7 +729,7 @@ replace_once(
                       checked={schema.getPath(draft, ['useProxy']) !== false}
                       aria-label={t('useProxy')}
                       disabled={disabled}
-                      onChange={(event) => { setField('useProxy', event.target.checked) }}
+                      onChange={(event) => { setDraft(current => schema.setPath(current, ['useProxy'], event.target.checked)) }}
                     />
                     <span>{t('useProxy')}</span>
                   </label>
@@ -751,5 +751,179 @@ locale_replacements = [
 for old, new in locale_replacements:
     replace_once("packages/client/ui-settings-models/src/client/locales.ts", old, new)
 
+
+
+# ---- Browser tool proxy policy: Playwright / Chrome DevTools are independent from LLM proxy ----
+
+replace_once(
+    "packages/experimental/browser-use-runtime/src/mcp.ts",
+    """  /** Whether Chromium runs without a visible window; defaults to true. */
+  headless: boolean
+  /** Chromium executable; omission uses the upstream server's installation discovery. */""",
+    """  /** Whether Chromium runs without a visible window; defaults to true. */
+  headless: boolean
+  /** Whether this browser tool uses the Desktop outbound proxy. Defaults to false. */
+  useProxy: boolean
+  /** Chromium executable; omission uses the upstream server's installation discovery. */""",
+)
+replace_once(
+    "packages/experimental/browser-use-runtime/src/mcp.ts",
+    """  /** HTTP(S) debugging URL or WS(S) browser debugging endpoint. */
+  endpoint: string
+  /** Per-call timeout override in milliseconds; omission uses the MCP client default. */""",
+    """  /** HTTP(S) debugging URL or WS(S) browser debugging endpoint. */
+  endpoint: string
+  /** Whether the MCP process uses the Desktop outbound proxy. The attached browser keeps its own network settings. */
+  useProxy: boolean
+  /** Per-call timeout override in milliseconds; omission uses the MCP client default. */""",
+)
+replace_once(
+    "packages/experimental/browser-use-runtime/src/mcp.ts",
+    """    mode: Schema.const('launch').required(),
+    headless: Schema.boolean().default(true),
+    executablePath:""",
+    """    mode: Schema.const('launch').required(),
+    headless: Schema.boolean().default(true),
+    useProxy: Schema.boolean().default(false)
+      .description('Use the Desktop outbound proxy for this browser tool; disabled launches the browser with direct networking.'),
+    executablePath:""",
+)
+replace_once(
+    "packages/experimental/browser-use-runtime/src/mcp.ts",
+    """    mode: Schema.const('attach').required(),
+    endpoint: Schema.string().pattern(/^https?:\\/\\/[^\\s/]+|^wss?:\\/\\/[^\\s/]+/u).required(),
+    toolCallTimeoutMs:""",
+    """    mode: Schema.const('attach').required(),
+    endpoint: Schema.string().pattern(/^https?:\\/\\/[^\\s/]+|^wss?:\\/\\/[^\\s/]+/u).required(),
+    useProxy: Schema.boolean().default(false)
+      .description('Use the Desktop outbound proxy for the MCP connection only; an attached browser keeps its own proxy settings.'),
+    toolCallTimeoutMs:""",
+)
+
+browser_proxy_helpers = r'''
+const BROWSER_PROXY_ENV_NAMES = [
+  'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy',
+] as const
+
+/** Effective HTTP bridge published by Desktop Host for child processes. */
+export function browserToolProxyUrl(): string | undefined {
+  for (const name of BROWSER_PROXY_ENV_NAMES) {
+    const value = process.env[name]?.trim()
+    if (value) return value
+  }
+  return undefined
+}
+
+/**
+ * Explicit environment overrides for browser MCP children.
+ * Enabled tools inherit Desktop Host's proxy bridge. Disabled tools erase every proxy variable
+ * after scrubbedParentEnv() and use NO_PROXY=* so SDKs that consult ambient proxy state stay direct.
+ */
+export function browserToolProxyEnvironment(useProxy: boolean): Record<string, string> {
+  if (useProxy) return {}
+  return {
+    HTTPS_PROXY: '', https_proxy: '',
+    HTTP_PROXY: '', http_proxy: '',
+    ALL_PROXY: '', all_proxy: '',
+    NO_PROXY: '*', no_proxy: '*',
+    NODE_USE_ENV_PROXY: '0',
+  }
+}
+'''
+
+replace_once(
+    "packages/experimental/browser-use-runtime/src/mcp.ts",
+    "/** Provider-owned connection options for one live Session. */",
+    browser_proxy_helpers + "\n/** Provider-owned connection options for one live Session. */",
+)
+
+replace_once(
+    "packages/experimental/browser-use-playwright-mcp/src/index.ts",
+    "import { dirname, join } from 'node:path'",
+    "import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'\nimport { tmpdir } from 'node:os'\nimport { dirname, join } from 'node:path'",
+)
+replace_once(
+    "packages/experimental/browser-use-playwright-mcp/src/index.ts",
+    "import { BrowserMcpConfig, mountSessionMcp, validateBrowserMcpConfig } from '@deepseek-ai/dsh-experimental-browser-use-runtime/mcp'",
+    "import { BrowserMcpConfig, browserToolProxyEnvironment, browserToolProxyUrl, mountSessionMcp, validateBrowserMcpConfig } from '@deepseek-ai/dsh-experimental-browser-use-runtime/mcp'",
+)
+replace_once(
+    "packages/experimental/browser-use-playwright-mcp/src/index.ts",
+    """  const env = Object.fromEntries(Object.keys(process.env)
+    .filter(key => key.toUpperCase().startsWith('PLAYWRIGHT_MCP_'))
+    .map(key => [key, '']))
+  const args = [cli, '--browser', 'chromium']""",
+    """  const env = {
+    ...Object.fromEntries(Object.keys(process.env)
+      .filter(key => key.toUpperCase().startsWith('PLAYWRIGHT_MCP_'))
+      .map(key => [key, ''])),
+    ...browserToolProxyEnvironment(config.useProxy),
+  }
+  const args = [cli, '--browser', 'chromium']""",
+)
+replace_once(
+    "packages/experimental/browser-use-playwright-mcp/src/index.ts",
+    """  } else {
+    args.push('--isolated')
+    if (config.headless) args.push('--headless')
+    if (config.executablePath !== undefined) args.push('--executable-path', config.executablePath)
+  }
+  mountSessionMcp(ctx, {""",
+    """  } else {
+    args.push('--isolated')
+    if (config.headless) args.push('--headless')
+    if (config.executablePath !== undefined) args.push('--executable-path', config.executablePath)
+    if (config.useProxy) {
+      const proxy = browserToolProxyUrl()
+      if (proxy !== undefined) args.push('--proxy-server', proxy)
+    } else {
+      // Playwright MCP exposes arbitrary Chromium launch args through its JSON config.
+      // Force direct browser networking instead of relying on OS or inherited proxy discovery.
+      const directConfigDir = mkdtempSync(join(tmpdir(), 'dsh-playwright-direct-'))
+      const directConfig = join(directConfigDir, 'config.json')
+      writeFileSync(directConfig, JSON.stringify({
+        browser: { launchOptions: { args: ['--no-proxy-server'] } },
+      }))
+      args.push('--config', directConfig)
+      ctx.effect(() => () => { rmSync(directConfigDir, { recursive: true, force: true }) }, 'playwright-mcp direct proxy config')
+    }
+  }
+  mountSessionMcp(ctx, {""",
+)
+
+replace_once(
+    "packages/experimental/browser-use-chrome-devtools-mcp/src/index.ts",
+    "import { BrowserMcpConfig, mountSessionMcp, validateBrowserMcpConfig } from '@deepseek-ai/dsh-experimental-browser-use-runtime/mcp'",
+    "import { BrowserMcpConfig, browserToolProxyEnvironment, browserToolProxyUrl, mountSessionMcp, validateBrowserMcpConfig } from '@deepseek-ai/dsh-experimental-browser-use-runtime/mcp'",
+)
+replace_once(
+    "packages/experimental/browser-use-chrome-devtools-mcp/src/index.ts",
+    """  } else {
+    args.push('--isolated', \`--headless=\${String(config.headless)}\`)
+    if (config.executablePath !== undefined) args.push('--executable-path', config.executablePath)
+  }
+  mountSessionMcp(ctx, {""",
+    """  } else {
+    args.push('--isolated', \`--headless=\${String(config.headless)}\`)
+    if (config.executablePath !== undefined) args.push('--executable-path', config.executablePath)
+    if (config.useProxy) {
+      const proxy = browserToolProxyUrl()
+      if (proxy !== undefined) args.push('--proxy-server', proxy)
+    } else {
+      args.push('--chrome-arg=--no-proxy-server')
+    }
+  }
+  mountSessionMcp(ctx, {""",
+)
+replace_once(
+    "packages/experimental/browser-use-chrome-devtools-mcp/src/index.ts",
+    """    command: process.execPath,
+    args,
+    ...config.toolCallTimeoutMs === undefined ? {} : { toolCallTimeoutMs: config.toolCallTimeoutMs },""",
+    """    command: process.execPath,
+    args,
+    env: browserToolProxyEnvironment(config.useProxy),
+    ...config.toolCallTimeoutMs === undefined ? {} : { toolCallTimeoutMs: config.toolCallTimeoutMs },""",
+)
 
 print("Applied macOS no-login + HTTP/HTTPS/SOCKS5 proxy patch, including plugin downloads.")
