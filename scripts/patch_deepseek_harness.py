@@ -763,7 +763,7 @@ replace_once(
     """  /** Whether Chromium runs without a visible window; defaults to true. */
   headless: boolean
   /** Whether this browser tool uses the Desktop outbound proxy. Defaults to false. */
-  useProxy: boolean
+  useProxy?: boolean
   /** Chromium executable; omission uses the upstream server's installation discovery. */""",
 )
 replace_once(
@@ -774,7 +774,7 @@ replace_once(
     """  /** HTTP(S) debugging URL or WS(S) browser debugging endpoint. */
   endpoint: string
   /** Whether the MCP process uses the Desktop outbound proxy. The attached browser keeps its own network settings. */
-  useProxy: boolean
+  useProxy?: boolean
   /** Per-call timeout override in milliseconds; omission uses the MCP client default. */""",
 )
 replace_once(
@@ -829,8 +829,8 @@ export function browserToolProxyUrl(): string | undefined {
  * Enabled tools inherit Desktop Host's proxy bridge. Disabled tools erase every proxy variable
  * after scrubbedParentEnv() and use NO_PROXY=* so SDKs that consult ambient proxy state stay direct.
  */
-export function browserToolProxyEnvironment(useProxy: boolean): Record<string, string> {
-  if (useProxy) return {}
+export function browserToolProxyEnvironment(useProxy: boolean | undefined): Record<string, string> {
+  if (useProxy === true) return {}
   return {
     HTTPS_PROXY: '', https_proxy: '',
     HTTP_PROXY: '', http_proxy: '',
