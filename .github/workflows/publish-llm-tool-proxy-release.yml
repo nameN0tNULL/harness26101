@@ -1,0 +1,45 @@
+name: Publish LLM + Browser Tool Proxy macOS DMG
+
+on:
+  push:
+    paths:
+      - .github/workflows/publish-llm-tool-proxy-release.yml
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for final macOS build and download artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: "46843114899"
+        run: |
+          set -euo pipefail
+          gh run watch "$BUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" --exit-status
+          mkdir -p artifact
+          gh run download "$BUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name DeepSeek-Harness-SOCKS5-macOS-arm64 --dir artifact
+          ls -lah artifact
+          test -f artifact/DeepSeek-Harness-SOCKS5-macOS-arm64.dmg
+          shasum -a 256 artifact/DeepSeek-Harness-SOCKS5-macOS-arm64.dmg
+
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: "socks5-llm-browser-tool-proxy-macos-arm64-2026-12-02"
+        run: |
+          set -euo pipefail
+          DMG="artifact/DeepSeek-Harness-SOCKS5-macOS-arm64.dmg"
+          SUMS="artifact/SHA256SUMS.txt"
+          if [ ! -f "$SUMS" ]; then
+            (cd artifact && shasum -a 256 DeepSeek-Harness-SOCKS5-macOS-arm64.dmg > SHA256SUMS.txt)
+          fi
+          gh release create "$TAG" "$DMG" "$SUMS" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "DeepSeek Harness per-LLM + browser tool proxy macOS arm64" \
+            --prerelease \
+            --notes "macOS arm64 unsigned build. Adds independent proxy routing: global Git/plugin downloads, per-LLM provider Use proxy toggle, and Playwright/Chrome DevTools Use proxy toggle (browser tools default direct). Includes SOCKS5 -> local HTTP bridge and no DeepSeek account login."
