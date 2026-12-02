@@ -352,7 +352,7 @@ function forceGitProxy(environment: Record<string, string>): void {
 replace_once(
     "packages/boot/plugin-manager/src/github-connection.ts",
     "export interface GithubConnectionFailure extends PackageResult {",
-    git_proxy_helper + "\\nexport interface GithubConnectionFailure extends PackageResult {",
+    git_proxy_helper + "\nexport interface GithubConnectionFailure extends PackageResult {",
 )
 replace_once(
     "packages/boot/plugin-manager/src/github-connection.ts",
@@ -379,7 +379,7 @@ replace_once(
 replace_once(
     "packages/boot/plugin-manager/src/git-transport.ts",
     "/** Deadline and cancellation for each read-only access probe. */",
-    git_proxy_helper + "\\n/** Deadline and cancellation for each read-only access probe. */",
+    git_proxy_helper + "\n/** Deadline and cancellation for each read-only access probe. */",
 )
 replace_once(
     "packages/boot/plugin-manager/src/git-transport.ts",
@@ -402,7 +402,7 @@ replace_once(
 replace_once(
     "packages/boot/plugin-market/src/repository-cache.ts",
     "/** Wait for the previous operation without making it responsible for this read's deadline. */",
-    git_proxy_helper + "\\n/** Wait for the previous operation without making it responsible for this read's deadline. */",
+    git_proxy_helper + "\n/** Wait for the previous operation without making it responsible for this read's deadline. */",
 )
 replace_once(
     "packages/boot/plugin-market/src/repository-cache.ts",
