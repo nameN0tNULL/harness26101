@@ -899,12 +899,12 @@ replace_once(
 replace_once(
     "packages/experimental/browser-use-chrome-devtools-mcp/src/index.ts",
     """  } else {
-    args.push('--isolated', \`--headless=\${String(config.headless)}\`)
+    args.push('--isolated', `--headless=${String(config.headless)}`)
     if (config.executablePath !== undefined) args.push('--executable-path', config.executablePath)
   }
   mountSessionMcp(ctx, {""",
     """  } else {
-    args.push('--isolated', \`--headless=\${String(config.headless)}\`)
+    args.push('--isolated', `--headless=${String(config.headless)}`)
     if (config.executablePath !== undefined) args.push('--executable-path', config.executablePath)
     if (config.useProxy) {
       const proxy = browserToolProxyUrl()
