@@ -937,4 +937,20 @@ replace_once(
     ...config.toolCallTimeoutMs === undefined ? {} : { toolCallTimeoutMs: config.toolCallTimeoutMs },""",
 )
 
+
+# ---- Relax mcp-skill-manager 0.10.1 hard runtime-version write gate ----
+write("apps/desktop-host/src/mcp-skill-manager-unlock.ts", Path(__file__).with_name("mcp_skill_manager_unlock.ts").read_text(encoding="utf-8"))
+
+replace_once(
+    "apps/desktop-host/src/index.ts",
+    "import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'",
+    "import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'\nimport { patchMcpSkillManagerCompatibility } from './mcp-skill-manager-unlock.ts'",
+)
+
+replace_once(
+    "apps/desktop-host/src/index.ts",
+    "  const installAnchor = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')\n  const profile = loadProfileDirectory('dsh', projectDir, installAnchor)",
+    "  const installAnchor = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')\n  patchMcpSkillManagerCompatibility(projectDir)\n  const profile = loadProfileDirectory('dsh', projectDir, installAnchor)",
+)
+
 print("Applied macOS no-login + HTTP/HTTPS/SOCKS5 proxy patch, including plugin downloads.")
