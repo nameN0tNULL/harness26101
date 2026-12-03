@@ -938,8 +938,14 @@ replace_once(
 )
 
 
-# ---- Relax mcp-skill-manager 0.10.1 hard runtime-version write gate ----
+# ---- Enable mcp-skill-manager 0.10.1 for DSH 0.2.3-alpha.3 ----
 write("apps/desktop-host/src/mcp-skill-manager-unlock.ts", Path(__file__).with_name("mcp_skill_manager_unlock.ts").read_text(encoding="utf-8"))
+
+replace_once(
+    "apps/desktop-host/src/index.ts",
+    "import { loadLayeredEnv, loadProfileDirectory, reportSkippedBundles } from '@deepseek-ai/dsh-app-boot'",
+    "import { loadLayeredEnv, loadProfileDirectory, reportSkippedBundles, resolveBundleDir } from '@deepseek-ai/dsh-app-boot'",
+)
 
 replace_once(
     "apps/desktop-host/src/index.ts",
@@ -950,7 +956,14 @@ replace_once(
 replace_once(
     "apps/desktop-host/src/index.ts",
     "  const installAnchor = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')\n  const profile = loadProfileDirectory('dsh', projectDir, installAnchor)",
-    "  const installAnchor = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')\n  patchMcpSkillManagerCompatibility(projectDir)\n  const profile = loadProfileDirectory('dsh', projectDir, installAnchor)",
+    """  const installAnchor = join(runtimeDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
+  try {
+    const managerDir = resolveBundleDir('dsh', '@sophiadata-ai/dsh-mcp-skill-manager', installAnchor, projectDir)
+    patchMcpSkillManagerCompatibility(managerDir)
+  } catch (_error) {
+    // The plugin is optional; absence is not a Desktop startup failure.
+  }
+  const profile = loadProfileDirectory('dsh', projectDir, installAnchor)""",
 )
 
 print("Applied macOS no-login + HTTP/HTTPS/SOCKS5 proxy patch, including plugin downloads.")
