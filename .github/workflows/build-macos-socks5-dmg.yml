@@ -49,6 +49,39 @@ jobs:
         working-directory: upstream
         run: pnpm install --no-frozen-lockfile
 
+      - name: Smoke direct LLM fetch transport
+        working-directory: upstream
+        run: |
+          cat > .direct-fetch-smoke.ts <<'TS'
+          import { createServer } from 'node:http'
+          import { directFetch } from './packages/util/http-proxy/src/index.ts'
+
+          const server = createServer((_request, response) => {
+            response.statusCode = 200
+            response.end('DIRECT_OK')
+          })
+
+          await new Promise<void>((resolve, reject) => {
+            server.once('error', reject)
+            server.listen(0, '127.0.0.1', resolve)
+          })
+
+          try {
+            const address = server.address()
+            if (address === null || typeof address === 'string') throw new Error('unexpected server address')
+            const response = await directFetch(`http://127.0.0.1:${String(address.port)}/`)
+            const body = await response.text()
+            if (!response.ok || body !== 'DIRECT_OK') {
+              throw new Error(`directFetch smoke failed: status=${String(response.status)} body=${body}`)
+            }
+            console.log('directFetch smoke: PASS')
+          } finally {
+            await new Promise<void>(resolve => server.close(() => resolve()))
+          }
+          TS
+          pnpm exec tsx .direct-fetch-smoke.ts
+          rm .direct-fetch-smoke.ts
+
       - name: Build unsigned Apple Silicon DMG
         working-directory: upstream
         run: pnpm run package:desktop:mac:arm64:unsigned
