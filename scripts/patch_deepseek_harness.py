@@ -568,14 +568,15 @@ let directDispatcher: Dispatcher | undefined
  * so one LLM provider can connect directly while other Harness traffic keeps using the desktop proxy.
  */
 export const directFetch: typeof globalThis.fetch = async (input, init) => {
-  if (directDispatcher === undefined) {
-    const { Agent } = await import('undici')
-    directDispatcher = new Agent()
-  }
-  return await globalThis.fetch(input, {
-    ...init,
-    dispatcher: directDispatcher,
-  } as RequestInit & { dispatcher: Dispatcher })
+  const { Agent, fetch: undiciFetch } = await import('undici')
+  directDispatcher ??= new Agent()
+  // The fetch implementation and dispatcher MUST come from the same undici package.
+  // Node's global fetch can be backed by a different bundled undici version; mixing it
+  // with this workspace Agent triggers OpenAI SDK's dispatcher-version mismatch error.
+  return await undiciFetch(
+    input as Parameters<typeof undiciFetch>[0],
+    { ...init, dispatcher: directDispatcher } as Parameters<typeof undiciFetch>[1],
+  ) as unknown as Response
 }""",
 )
 replace_once(
