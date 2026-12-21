@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:fillColor="#FFF0EA"
+        android:pathData="M0,0 H108 V108 H0 Z" />
+
+    <path
+        android:fillColor="#FFFFFB"
+        android:pathData="M54,8 C79.4,8 100,28.6 100,54 C100,79.4 79.4,100 54,100 C28.6,100 8,79.4 8,54 C8,28.6 28.6,8 54,8 Z" />
+
+    <!-- 抽象绳圈 -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FF4F70"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M31,60 C17,45 21,19 54,14 C87,19 91,45 77,60" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FF4F70"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M31,60 C23,84 40,95 54,95 C68,95 85,84 77,60" />
+
+    <!-- 中性抽象小人：无发型、服装和性别特征 -->
+    <path
+        android:fillColor="#292632"
+        android:pathData="M45,27 a9,9 0,1 0,18,0 a9,9 0,1 0,-18,0" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#292632"
+        android:strokeWidth="8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M54,43 L54,67 M52,49 L36,60 M56,49 L72,60 M53,66 L43,84 M55,66 L65,84" />
+
+    <path
+        android:fillColor="#FF4F70"
+        android:pathData="M26,56 a5,5 0,1 0,10,0 a5,5 0,1 0,-10,0" />
+    <path
+        android:fillColor="#FF4F70"
+        android:pathData="M72,56 a5,5 0,1 0,10,0 a5,5 0,1 0,-10,0" />
+
+    <path
+        android:fillColor="#FFB23E"
+        android:pathData="M83,23 L85,28 L90,30 L85,32 L83,37 L81,32 L76,30 L81,28 Z" />
+</vector>
