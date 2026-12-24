@@ -229,8 +229,8 @@ replace_once(
 
 replace_once(
     "apps/desktop/src/main.ts",
-    "  const desktopSettings = await readDesktopSettings(app.getPath('userData'))\n",
-    """  const desktopSettings = await readDesktopSettings(app.getPath('userData'))
+    "  const desktopSettings = await readDesktopSettings(app.getPath('userData'), defaultChannel)\n",
+    """  const desktopSettings = await readDesktopSettings(app.getPath('userData'), defaultChannel)
   const desktopProxySettings = await readDesktopProxySettings(app.getPath('userData'))
   const mainProxyEnvironment = desktopProxyEnvironment(process.env, desktopProxySettings)
   publishDesktopProxyEnvironment(mainProxyEnvironment)
@@ -289,6 +289,43 @@ if start_index < 0 or end_index < 0:
     raise SystemExit("apps/desktop/src/main.ts: welcome startup markers not found")
 end_index += len(welcome_end)
 write(main_rel, main_text[:start_index] + "    await enterWorkspace()" + main_text[end_index:])
+
+
+# Remove the remaining onboarding window and browser-account login callbacks.
+# Keep the local host authentication cookie and API provider authentication.
+main_text = read(main_rel)
+start_index = main_text.index("  let openingWelcome: Promise<void> | undefined")
+end_index = main_text.index("  const openInitialWindow = async", start_index)
+write(main_rel, main_text[:start_index] + main_text[end_index:])
+for old, new in [
+    ("  clipboard,\n", ""),
+    ("import { CREDENTIALS_RESET_ARGUMENT, DesktopFatalRecovery, relaunchArguments }", "import { DesktopFatalRecovery, relaunchArguments }"),
+    ("import { openWelcomeWindow } from './welcome-window.ts'\n", ""),
+    ("import type { WelcomeNotice } from './welcome-api.ts'\n", ""),
+    ("  let pendingWelcomeNotice: WelcomeNotice | undefined = process.argv.includes(CREDENTIALS_RESET_ARGUMENT) ? 'credentials-reset' : undefined\n", ""),
+    ("  let welcomeWindow: BrowserWindow | undefined\n", ""),
+    ("const currentDialogWindow = (): BrowserWindow | undefined => welcomeWindow ?? mainWindow", "const currentDialogWindow = (): BrowserWindow | undefined => mainWindow"),
+    ("""    if (welcomeWindow !== undefined) {
+      welcomeWindow.close()
+      window.webContents.send(DESKTOP_IPC.enterWorkspace)
+    }
+    welcomeWindow = undefined
+""", ""),
+    ("    const window = welcomeWindow ?? mainWindow", "    const window = mainWindow"),
+    ("    if (welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) welcomeWindow.hide()\n", ""),
+    ("      // Keep a live Linux welcome window hidden or minimized when a tray quit is cancelled.\n      if (process.platform === 'linux' && welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) return\n", ""),
+    ("void showWelcome().catch", "void openInitialWindow().catch"),
+    ("  let stopAccount: (() => void) | undefined\n", ""),
+    ("        stopAccount?.()\n        stopAccount = undefined\n", ""),
+    ("        stopAccount?.()\n", ""),
+    ("    stopAccount?.()\n", ""),
+]:
+    replace_once(main_rel, old, new)
+main_text = read(main_rel)
+login_helper = main_text.index("/**\n * Add the effective Desktop palette to a Platform authorization URL")
+login_end = main_text.index("function createWindow(", login_helper)
+write(main_rel, main_text[:login_helper] + main_text[login_end:])
+
 
 
 menu_helpers = r'''
@@ -704,10 +741,10 @@ replace_once(
 replace_once(
     "packages/llm/llm-deepseek/src/adapter.ts",
     """      const files = new RequestFiles(this.files, {
-        baseURL: connection.baseURL, headers: auth.headers,
+        baseURL: connection.baseURL, headers: auth.headers, credentialHeaders: auth.credentialHeaders,
       },""",
     """      const files = new RequestFiles(connection.useProxy ? this.files : this.directFiles, {
-        baseURL: connection.baseURL, headers: auth.headers,
+        baseURL: connection.baseURL, headers: auth.headers, credentialHeaders: auth.credentialHeaders,
       },""",
 )
 replace_once(
@@ -938,7 +975,7 @@ replace_once(
 )
 
 
-# ---- Enable mcp-skill-manager 0.10.1 for DSH 0.2.3-alpha.3 ----
+# ---- Enable mcp-skill-manager 0.10.1 for DSH 0.4.0-alpha.1 ----
 write("apps/desktop-host/src/mcp-skill-manager-unlock.ts", Path(__file__).with_name("mcp_skill_manager_unlock.ts").read_text(encoding="utf-8"))
 
 replace_once(
@@ -967,3 +1004,4 @@ replace_once(
 )
 
 print("Applied macOS no-login + HTTP/HTTPS/SOCKS5 proxy patch, including plugin downloads.")
+

@@ -14,7 +14,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 180
     env:
-      UPSTREAM_SHA: 841f76d3c51966375ebed9b25512ebce4ac02079
+      UPSTREAM_SHA: e018ed8b99eca2bef24dcd5299146e4e9ab002c4
       CI: "true"
     steps:
       - name: Checkout build project
@@ -44,6 +44,12 @@ jobs:
           cd upstream
           git diff --check
           git diff --stat
+
+      - name: Verify MCP Skill Manager version and capability gate
+        run: |
+          git clone https://github.com/SophiaData/dsh-mcp-skill-manager.git manager-smoke
+          git -C manager-smoke checkout de218c180a695b4394ce663c72935d25fa134baa
+          node scripts/test_mcp_skill_manager_unlock.ts manager-smoke
 
       - name: Install workspace
         working-directory: upstream
@@ -92,19 +98,20 @@ jobs:
           mkdir -p dist
           dmg="$(find upstream/apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts -maxdepth 1 -name '*.dmg' -print -quit)"
           test -n "$dmg"
-          cp "$dmg" dist/DeepSeek-Harness-SOCKS5-macOS-arm64.dmg
-          shasum -a 256 dist/DeepSeek-Harness-SOCKS5-macOS-arm64.dmg > dist/SHA256SUMS.txt
+          cp "$dmg" dist/DeepSeek-Harness-0.4.0-alpha.1-SOCKS5-macOS-arm64.dmg
+          hdiutil verify "$dmg"
+          shasum -a 256 dist/DeepSeek-Harness-0.4.0-alpha.1-SOCKS5-macOS-arm64.dmg > dist/SHA256SUMS.txt
           ls -lh dist
 
       - name: Upload DMG
         uses: actions/upload-artifact@v4
         with:
-          name: DeepSeek-Harness-SOCKS5-macOS-arm64
+          name: DeepSeek-Harness-0.4.0-alpha.1-SOCKS5-macOS-arm64
           path: |
-            dist/DeepSeek-Harness-SOCKS5-macOS-arm64.dmg
+            dist/DeepSeek-Harness-0.4.0-alpha.1-SOCKS5-macOS-arm64.dmg
             dist/SHA256SUMS.txt
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
 
       - name: Upload packaging diagnostics on failure
         if: failure()
