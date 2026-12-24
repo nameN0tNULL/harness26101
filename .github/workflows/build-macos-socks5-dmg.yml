@@ -14,7 +14,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 180
     env:
-      UPSTREAM_SHA: e018ed8b99eca2bef24dcd5299146e4e9ab002c4
+      UPSTREAM_SHA: 42235f1263a2e7bd2e07617d27f498dcbb77a261
       CI: "true"
     steps:
       - name: Checkout build project
@@ -98,17 +98,17 @@ jobs:
           mkdir -p dist
           dmg="$(find upstream/apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts -maxdepth 1 -name '*.dmg' -print -quit)"
           test -n "$dmg"
-          cp "$dmg" dist/DeepSeek-Harness-0.4.0-alpha.1-SOCKS5-macOS-arm64.dmg
+          cp "$dmg" dist/DeepSeek-Harness-0.3.0-rc.5-SOCKS5-macOS-arm64.dmg
           hdiutil verify "$dmg"
-          shasum -a 256 dist/DeepSeek-Harness-0.4.0-alpha.1-SOCKS5-macOS-arm64.dmg > dist/SHA256SUMS.txt
+          shasum -a 256 dist/DeepSeek-Harness-0.3.0-rc.5-SOCKS5-macOS-arm64.dmg > dist/SHA256SUMS.txt
           ls -lh dist
 
       - name: Upload DMG
         uses: actions/upload-artifact@v4
         with:
-          name: DeepSeek-Harness-0.4.0-alpha.1-SOCKS5-macOS-arm64
+          name: DeepSeek-Harness-0.3.0-rc.5-SOCKS5-macOS-arm64
           path: |
-            dist/DeepSeek-Harness-0.4.0-alpha.1-SOCKS5-macOS-arm64.dmg
+            dist/DeepSeek-Harness-0.3.0-rc.5-SOCKS5-macOS-arm64.dmg
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30

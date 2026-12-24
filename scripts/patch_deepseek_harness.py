@@ -229,8 +229,8 @@ replace_once(
 
 replace_once(
     "apps/desktop/src/main.ts",
-    "  const desktopSettings = await readDesktopSettings(app.getPath('userData'), defaultChannel)\n",
-    """  const desktopSettings = await readDesktopSettings(app.getPath('userData'), defaultChannel)
+    "  const desktopSettings = await readDesktopSettings(app.getPath('userData'))\n",
+    """  const desktopSettings = await readDesktopSettings(app.getPath('userData'))
   const desktopProxySettings = await readDesktopProxySettings(app.getPath('userData'))
   const mainProxyEnvironment = desktopProxyEnvironment(process.env, desktopProxySettings)
   publishDesktopProxyEnvironment(mainProxyEnvironment)
@@ -299,10 +299,9 @@ end_index = main_text.index("  const openInitialWindow = async", start_index)
 write(main_rel, main_text[:start_index] + main_text[end_index:])
 for old, new in [
     ("  clipboard,\n", ""),
-    ("import { CREDENTIALS_RESET_ARGUMENT, DesktopFatalRecovery, relaunchArguments }", "import { DesktopFatalRecovery, relaunchArguments }"),
     ("import { openWelcomeWindow } from './welcome-window.ts'\n", ""),
     ("import type { WelcomeNotice } from './welcome-api.ts'\n", ""),
-    ("  let pendingWelcomeNotice: WelcomeNotice | undefined = process.argv.includes(CREDENTIALS_RESET_ARGUMENT) ? 'credentials-reset' : undefined\n", ""),
+    ("  let pendingWelcomeNotice: WelcomeNotice | undefined\n", ""),
     ("  let welcomeWindow: BrowserWindow | undefined\n", ""),
     ("const currentDialogWindow = (): BrowserWindow | undefined => welcomeWindow ?? mainWindow", "const currentDialogWindow = (): BrowserWindow | undefined => mainWindow"),
     ("""    if (welcomeWindow !== undefined) {
@@ -313,7 +312,7 @@ for old, new in [
 """, ""),
     ("    const window = welcomeWindow ?? mainWindow", "    const window = mainWindow"),
     ("    if (welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) welcomeWindow.hide()\n", ""),
-    ("      // Keep a live Linux welcome window hidden or minimized when a tray quit is cancelled.\n      if (process.platform === 'linux' && welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) return\n", ""),
+    ("      // A quit that started from closing the welcome window destroyed it; a cancelled quit needs it back.\n", ""),
     ("void showWelcome().catch", "void openInitialWindow().catch"),
     ("  let stopAccount: (() => void) | undefined\n", ""),
     ("        stopAccount?.()\n        stopAccount = undefined\n", ""),
@@ -975,7 +974,7 @@ replace_once(
 )
 
 
-# ---- Enable mcp-skill-manager 0.10.1 for DSH 0.4.0-alpha.1 ----
+# ---- Enable mcp-skill-manager 0.10.1 for DSH 0.3.0-rc.5 ----
 write("apps/desktop-host/src/mcp-skill-manager-unlock.ts", Path(__file__).with_name("mcp_skill_manager_unlock.ts").read_text(encoding="utf-8"))
 
 replace_once(

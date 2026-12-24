@@ -22,9 +22,9 @@ try {
     assert.equal(readFileSync(path, 'utf8'), patched)
     const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
     for (const name of ['@deepseek-ai/dsh', '@deepseek-ai/dsh-mcp-client', '@deepseek-ai/dsh-atomic-write'])
-      assert.ok(manifest.peerDependencies[name].split(' || ').includes('0.4.0-alpha.1'))
+      assert.ok(manifest.peerDependencies[name].split(' || ').includes('0.3.0-rc.5'))
     const { createCompatibility, testedRuntimeVersions } = await import(pathToFileURL(path).href)
-    assert.ok(testedRuntimeVersions.includes('0.4.0-alpha.1'))
+    assert.ok(testedRuntimeVersions.includes('0.3.0-rc.5'))
     if (legacy) assert.ok(testedRuntimeVersions.includes('0.2.3-alpha.3'))
     const method = () => {}
     const services: Record<string, unknown> = {
@@ -34,11 +34,11 @@ try {
       profileContext: { dir, patchPath: join(dir, 'cordis.patch.yml') },
     }
     const ctx = { get: (key: string) => services[key] }
-    const report = await createCompatibility(ctx, async () => '0.4.0-alpha.1').report()
+    const report = await createCompatibility(ctx, async () => '0.3.0-rc.5').report()
     assert.deepEqual(report.writes, { mcp: true, guards: true, skills: true, skillFiles: true })
     const unknown = await createCompatibility(ctx, async () => '9.0.0').report()
     assert.ok(Object.values(unknown.writes).every(value => value === false))
-    const missing = await createCompatibility({ get: () => undefined }, async () => '0.4.0-alpha.1').report()
+    const missing = await createCompatibility({ get: () => undefined }, async () => '0.3.0-rc.5').report()
     assert.ok(Object.values(missing.writes).every(value => value === false))
   }
   console.log('MCP Skill Manager 0.10.1 version/capability smoke: PASS')
