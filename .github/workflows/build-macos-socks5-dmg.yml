@@ -55,6 +55,9 @@ jobs:
         working-directory: upstream
         run: pnpm install --no-frozen-lockfile
 
+      - name: Verify registry, GitHub tarball and Git SOCKS5 egress
+        run: node scripts/test_package_proxy.ts upstream
+
       - name: Smoke direct LLM fetch transport
         working-directory: upstream
         run: |
@@ -98,17 +101,17 @@ jobs:
           mkdir -p dist
           dmg="$(find upstream/apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts -maxdepth 1 -name '*.dmg' -print -quit)"
           test -n "$dmg"
-          cp "$dmg" dist/DeepSeek-Harness-0.3.0-rc.5-SOCKS5-macOS-arm64.dmg
+          cp "$dmg" dist/DeepSeek-Harness-0.3.0-rc.5-SOCKS5-proxyfix-macOS-arm64.dmg
           hdiutil verify "$dmg"
-          shasum -a 256 dist/DeepSeek-Harness-0.3.0-rc.5-SOCKS5-macOS-arm64.dmg > dist/SHA256SUMS.txt
+          shasum -a 256 dist/DeepSeek-Harness-0.3.0-rc.5-SOCKS5-proxyfix-macOS-arm64.dmg > dist/SHA256SUMS.txt
           ls -lh dist
 
       - name: Upload DMG
         uses: actions/upload-artifact@v4
         with:
-          name: DeepSeek-Harness-0.3.0-rc.5-SOCKS5-macOS-arm64
+          name: DeepSeek-Harness-0.3.0-rc.5-SOCKS5-proxyfix-macOS-arm64
           path: |
-            dist/DeepSeek-Harness-0.3.0-rc.5-SOCKS5-macOS-arm64.dmg
+            dist/DeepSeek-Harness-0.3.0-rc.5-SOCKS5-proxyfix-macOS-arm64.dmg
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30

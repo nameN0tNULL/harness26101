@@ -452,7 +452,10 @@ replace_once(
 
 # ---- Desktop Host installs the same proxy policy before plugins/LLM transports load ----
 
+# ---- Desktop Host and every plugin package transport share one effective proxy policy ----
 package_proxy_helpers = r'''
+import { Server as ProxyChainServer } from 'proxy-chain'
+
 interface PackageProxy {
   readonly env: Readonly<Record<string, string>>
   close(): Promise<void>
@@ -475,19 +478,10 @@ function packageProxyValue(environment: PackageProxyEnvironment, ...names: strin
  * which may launch Git and lifecycle Node scripts. A SOCKS desktop proxy is therefore
  * exposed as a loopback HTTP proxy chained to the configured SOCKS server.
  */
-async function createPackageProxy(environment: PackageProxyEnvironment): Promise<PackageProxy> {
-  const inherited = proxyEnvironmentForChild()
+export async function createPackageProxy(environment: PackageProxyEnvironment): Promise<PackageProxy> {
   const output: Record<string, string> = {}
-  for (const [name, value] of Object.entries(inherited)) {
-    if (value !== undefined) output[name] = value
-  }
-
-  const originalProxy = inherited.https_proxy ?? inherited.HTTPS_PROXY
-    ?? inherited.http_proxy ?? inherited.HTTP_PROXY
-    ?? packageProxyValue(environment, 'https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY')
-  const noProxy = inherited.no_proxy ?? inherited.NO_PROXY
-    ?? packageProxyValue(environment, 'no_proxy', 'NO_PROXY')
-    ?? 'localhost,127.0.0.1,::1,[::1]'
+  const originalProxy = packageProxyValue(environment, 'https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY')
+  const noProxy = packageProxyValue(environment, 'no_proxy', 'NO_PROXY') ?? 'localhost,127.0.0.1,::1,[::1]'
 
   let packageProxy = originalProxy
   let bridge: ProxyChainServer | undefined
@@ -520,8 +514,21 @@ async function createPackageProxy(environment: PackageProxyEnvironment): Promise
     output.pnpm_config_http_proxy = packageProxy
     output.pnpm_config_https_proxy = packageProxy
     output.pnpm_config_no_proxy = noProxy
+    // pnpm's npm-compatible configuration and child lifecycle scripts use npm_config_*.
+    for (const prefix of ['npm_config_', 'NPM_CONFIG_']) {
+      const upper = prefix === 'NPM_CONFIG_'
+      output[prefix + (upper ? 'HTTP_PROXY' : 'http_proxy')] = packageProxy
+      output[prefix + (upper ? 'HTTPS_PROXY' : 'https_proxy')] = packageProxy
+      output[prefix + (upper ? 'NO_PROXY' : 'no_proxy')] = noProxy
+      output[prefix + (upper ? 'PROXY' : 'proxy')] = packageProxy
+    }
+    // Git spawned *by* pnpm must receive the same routing, not only our preflight checks.
+    output.GIT_CONFIG_COUNT = '1'
+    output.GIT_CONFIG_KEY_0 = 'http.proxy'
+    output.GIT_CONFIG_VALUE_0 = packageProxy
   }
 
+  if (packageProxy !== undefined) console.info('desktop-host: plugin package proxy enabled' + (bridge === undefined ? '' : ' (HTTP to SOCKS5 bridge)'))
   let closed = false
   return {
     env: output,
@@ -533,38 +540,26 @@ async function createPackageProxy(environment: PackageProxyEnvironment): Promise
   }
 }
 '''
-
-replace_once(
-    "apps/desktop-host/src/index.ts",
-    "async function main(): Promise<void> {",
-    package_proxy_helpers + "\nasync function main(): Promise<void> {",
-)
+write("apps/desktop-host/src/package-proxy.ts", package_proxy_helpers)
 
 replace_once(
     "apps/desktop-host/src/index.ts",
     "import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'",
-    "import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'\nimport { installProxyFromEnvironment, proxyEnvironmentForChild } from '@deepseek-ai/dsh-http-proxy'\nimport { Server as ProxyChainServer } from 'proxy-chain'",
+    "import * as DesktopAuthentication from '@deepseek-ai/dsh-host-authentication-desktop'\nimport { createPackageProxy } from './package-proxy.ts'",
 )
 replace_once(
     "apps/desktop-host/src/index.ts",
     """  const application = runProfile({
     environment: loadLayeredEnv('dsh'),""",
-    """  const environment = loadLayeredEnv('dsh')
-  // Create the child-process bridge before installing the Host dispatcher. The proxy library snapshots
-  // process.env when it installs and later scrubbedParentEnv() restores that snapshot for Git children.
-  // Publishing the bridge first makes plugin-market repository Git, plugin-manager ls-remote, pnpm Git
-  // clones, and lifecycle Node children all inherit the same HTTP -> SOCKS5 route.
-  const packageProxy = await createPackageProxy(environment)
+    """  const sourceEnvironment = loadLayeredEnv('dsh')
+  const packageProxy = await createPackageProxy(sourceEnvironment)
   for (const [name, value] of Object.entries(packageProxy.env)) process.env[name] = value
-  const disposeProxy = await installProxyFromEnvironment(
-    environment,
-    message => { console.error(`desktop-host proxy: ${message}`) },
-    { allowH2: false },
-  )
+  // Snapshot again after publishing the bridge. runProfile owns the single dispatcher
+  // installation; the earlier implementation reinstalled the original SOCKS policy.
+  const environment = loadLayeredEnv('dsh')
   const application = runProfile({
     environment,""",
 )
-
 replace_once(
     "apps/desktop-host/src/index.ts",
     """        env: {
@@ -579,13 +574,56 @@ replace_once(
           PATH: `${nodeBin ?? ''}${delimiter}${process.env.PATH ?? ''}`,
         },""",
 )
-
 replace_once(
     "apps/desktop-host/src/index.ts",
     "    await running?.shutdown.shutdown(0)\n    await send({ type: 'shutdown-complete' })",
-    "    await running?.shutdown.shutdown(0)\n    await packageProxy.close()\n    await disposeProxy()\n    await send({ type: 'shutdown-complete' })",
+    "    try { await running?.shutdown.shutdown(0) } finally { await packageProxy.close() }\n    await send({ type: 'shutdown-complete' })",
 )
 
+replace_once(
+    "apps/cli/src/profile-boot.ts",
+    "    (message) => { process.stderr.write(`${NAME}: ${message}\\n`) },\n  )",
+    "    (message) => { process.stderr.write(`${NAME}: ${message}\\n`) },\n    options.profile === 'desktop' ? { allowH2: false } : {},\n  )",
+)
+
+# Surface missing workspace dependencies before declaring the UI ready.
+# Use the existing startup diagnostic without resetting profile or workspace data.
+replace_once(
+    "packages/boot/app-boot/src/index.ts",
+    "export type { StartupCompositionDiagnostic, StartupPluginState, StartupServiceState } from './startup-diagnostics.ts'",
+    "export { captureStartupComposition } from './startup-diagnostics.ts'\nexport type { StartupCompositionDiagnostic, StartupPluginState, StartupServiceState } from './startup-diagnostics.ts'",
+)
+replace_once(
+    "apps/desktop-host/src/index.ts",
+    "import { delimiter, isAbsolute, join } from 'node:path'",
+    "import { delimiter, isAbsolute, join } from 'node:path'\nimport { writeFileSync } from 'node:fs'\nimport { captureStartupComposition } from '@deepseek-ai/dsh-app-boot'",
+)
+replace_once(
+    "apps/desktop-host/src/index.ts",
+    "  const { ctx } = await application\n  const canPublish",
+    """  const { ctx } = await application
+  // Keep a local configuration-free startup report for a UI that booted with an inactive service.
+  // Do not attempt to repair or downgrade storage automatically.
+  try {
+    const composition = captureStartupComposition(ctx)
+    const states = Object.fromEntries([
+      'workspaceController', 'workspaceRegistry', 'storageDomain', 'sessionPersistence', 'remoteAccess', 'typert',
+    ].map(name => [name, ctx.get(name) !== undefined]))
+    const failures: { id: string; message: string }[] = []
+    for (const entry of ctx.loader.entries()) {
+      if (entry.fiber?.state !== 3 || !/workspace|storage|session-persistence|remote-access|typert/u.test(entry.options.name)) continue
+      try { await entry.fiber.await() } catch (error) {
+        failures.push({ id: entry.id, message: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    const report = { states, composition, failures, checkedAt: new Date().toISOString() }
+    writeFileSync(join(projectDir, 'desktop-startup-diagnostics.json'), JSON.stringify(report, null, 2), { mode: 0o600 })
+    if (!states.workspaceController) console.error('desktop-host: workspaceController unavailable; see desktop-startup-diagnostics.json')
+  } catch (error) {
+    console.error('desktop-host: unable to capture workspace startup diagnostics', error)
+  }
+  const canPublish""",
+)
 
 # ---- Per-LLM provider proxy switch: transport/runtime ----
 add_dependency("packages/llm/llm-pi-ai/package.json", "@deepseek-ai/dsh-http-proxy", "workspace:*")
