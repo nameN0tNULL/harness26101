@@ -46,17 +46,27 @@ try {
   assert.equal(proxy.env.pnpm_config_https_proxy, proxy.env.HTTPS_PROXY)
   assert.equal(proxy.env.GIT_CONFIG_VALUE_0, proxy.env.HTTPS_PROXY)
   await writeFile(join(dir, 'package.json'), '{"name":"dsh-proxy-smoke","version":"1.0.0","private":true}')
+  // pnpm 11's --config.fetch-timeout=... remains a string and reaches AbortSignal.timeout.
+  // YAML preserves numeric types. Keep the outer process deadline as an independent safety net.
+  await writeFile(join(dir, 'pnpm-workspace.yaml'), 'fetchRetries: 0\nfetchTimeout: 3000\n')
   async function probe(command: string, args: string[], host: string): Promise<void> {
     const before = destinations.length
-    await new Promise<void>((ok, fail) => {
-      const child = spawn(command, args, { cwd: dir, env: { ...process.env, ...proxy.env, CI: 'true' }, stdio: 'ignore' })
+    let output = ''
+    const result = await new Promise<string>((ok, fail) => {
+      const child = spawn(command, args, { cwd: dir, env: { ...process.env, ...proxy.env, CI: 'true' }, stdio: ['ignore', 'pipe', 'pipe'] })
+      const append = (chunk: Buffer) => { output = (output + chunk.toString()).slice(-8000) }
+      child.stdout.on('data', append)
+      child.stderr.on('data', append)
       const timeout = setTimeout(() => child.kill('SIGKILL'), 18_000)
       child.once('error', error => { clearTimeout(timeout); fail(error) })
-      child.once('close', () => { clearTimeout(timeout); ok() })
+      child.once('close', (code, signal) => { clearTimeout(timeout); ok(`exit=${code}, signal=${signal}`) })
     })
-    assert.ok(destinations.slice(before).includes(host), `${command} failed to route ${host} via SOCKS5; saw ${destinations.slice(before).join(',')}`)
+    // The mock refuses all CONNECTs, so a nonzero exit is expected. A network
+    // observation, not an exit status, is the positive proof of routing.
+    assert.ok(destinations.slice(before).includes(host), `${command} failed to route ${host} via SOCKS5; saw ${destinations.slice(before).join(',')}; ${result}\n${output}`)
+    console.log(`SOCKS5 CONNECT observed: ${command} -> ${host}`)
   }
-  const opts = ['--config.fetch-retries=0', '--config.fetch-timeout=3000']
+  const opts = ['--config.fetch-retries=0']
   await probe('pnpm', ['view', 'dsh-proxy-smoke', '--registry=https://registry-proxy-smoke.invalid', ...opts], 'registry-proxy-smoke.invalid')
   await probe('pnpm', ['add', 'https://codeload.github.com/dsh-proxy-smoke/not-a-real-repository/tar.gz/refs/heads/main', ...opts], 'codeload.github.com')
   await probe('git', ['ls-remote', 'https://github.com/dsh-proxy-smoke/not-a-real-repository.git'], 'github.com')
