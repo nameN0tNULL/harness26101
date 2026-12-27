@@ -603,7 +603,7 @@ replace_once(
     "  const { ctx } = await application\n  const canPublish",
     """  const { ctx } = await application
   // Keep a local configuration-free startup report for a UI that booted with an inactive service.
-  // Do not attempt to repair or downgrade storage automatically.
+  // The narrowly scoped workspace migration runs before boot; report any remaining failures here.
   try {
     const composition = captureStartupComposition(ctx)
     const states = Object.fromEntries([
@@ -1040,5 +1040,22 @@ replace_once(
   const profile = loadProfileDirectory('dsh', projectDir, installAnchor)""",
 )
 
+# ---- RC.5 workspace-v3 downgrade: lossless single-directory conversion with backup ----
+write("apps/desktop-host/src/workspace-v3-to-v2.ts", Path(__file__).with_name("workspace_v3_to_v2.ts").read_text(encoding="utf-8"))
+write("packages/workspace/workspace/tests/workspace-migration.spec.ts", Path(__file__).with_name("workspace_migration.integration.spec.ts").read_text(encoding="utf-8"))
+replace_once(
+    "apps/desktop-host/src/index.ts",
+    "import { createPackageProxy } from './package-proxy.ts'",
+    "import { createPackageProxy } from './package-proxy.ts'\nimport { migrateWorkspaceV3 } from './workspace-v3-to-v2.ts'",
+)
+replace_once(
+    "apps/desktop-host/src/index.ts",
+    "  const sourceEnvironment = loadLayeredEnv('dsh')",
+    """  // Desktop owns the profile lock before launching this host. Its shared DSH home
+  // is two levels above projectDir; the official JSON bundle stores the registry here.
+  const workspaceBackup = migrateWorkspaceV3(join(projectDir, '..', '..', 'storages', 'workspace.json'))
+  if (workspaceBackup !== undefined) console.info('desktop-host: migrated workspace v3 to v2; original backup:', workspaceBackup)
+  const sourceEnvironment = loadLayeredEnv('dsh')""",
+)
 print("Applied macOS no-login + HTTP/HTTPS/SOCKS5 proxy patch, including plugin downloads.")
 
