@@ -14,7 +14,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 180
     env:
-      UPSTREAM_SHA: 42235f1263a2e7bd2e07617d27f498dcbb77a261
+      UPSTREAM_SHA: a27af8b2726eccfcbdbffc1c79b5100248bb81bc
       CI: "true"
     steps:
       - name: Checkout build project
@@ -55,11 +55,15 @@ jobs:
         working-directory: upstream
         run: pnpm install --no-frozen-lockfile
 
-      - name: Verify workspace migration and real registry creation
+      - name: Verify native v3 and v2 workspace compatibility and create controller
+        working-directory: upstream
+        run: pnpm exec vitest run packages/workspace/workspace/tests/workspace-native-json.spec.ts packages/api/workspace-controller/tests/workspace-controller.host.spec.ts
+
+      - name: Verify LLM provider catalog and Command Code session header
         run: |
-          node scripts/test_workspace_v3_to_v2.ts
+          node scripts/test_command_code_headers.ts
           cd upstream
-          pnpm exec vitest run packages/workspace/workspace/tests/workspace-migration.spec.ts
+          pnpm exec vitest run packages/llm/llm-pi-ai/tests/custom-provider-catalog.spec.ts
 
       - name: Verify registry, GitHub tarball and Git SOCKS5 egress
         run: node scripts/test_package_proxy.ts upstream
@@ -107,17 +111,17 @@ jobs:
           mkdir -p dist
           dmg="$(find upstream/apps/desktop/.desktop-build/targets/mac-arm64/unsigned-artifacts -maxdepth 1 -name '*.dmg' -print -quit)"
           test -n "$dmg"
-          cp "$dmg" dist/DeepSeek-Harness-0.3.0-rc.5-SOCKS5-workspacefix-macOS-arm64.dmg
+          cp "$dmg" dist/DeepSeek-Harness-0.4.0-rc.1-SOCKS5-macOS-arm64.dmg
           hdiutil verify "$dmg"
-          shasum -a 256 dist/DeepSeek-Harness-0.3.0-rc.5-SOCKS5-workspacefix-macOS-arm64.dmg > dist/SHA256SUMS.txt
+          shasum -a 256 dist/DeepSeek-Harness-0.4.0-rc.1-SOCKS5-macOS-arm64.dmg > dist/SHA256SUMS.txt
           ls -lh dist
 
       - name: Upload DMG
         uses: actions/upload-artifact@v4
         with:
-          name: DeepSeek-Harness-0.3.0-rc.5-SOCKS5-workspacefix-macOS-arm64
+          name: DeepSeek-Harness-0.4.0-rc.1-SOCKS5-macOS-arm64
           path: |
-            dist/DeepSeek-Harness-0.3.0-rc.5-SOCKS5-workspacefix-macOS-arm64.dmg
+            dist/DeepSeek-Harness-0.4.0-rc.1-SOCKS5-macOS-arm64.dmg
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30

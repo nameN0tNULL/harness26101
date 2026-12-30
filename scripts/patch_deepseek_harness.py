@@ -229,8 +229,8 @@ replace_once(
 
 replace_once(
     "apps/desktop/src/main.ts",
-    "  const desktopSettings = await readDesktopSettings(app.getPath('userData'))\n",
-    """  const desktopSettings = await readDesktopSettings(app.getPath('userData'))
+    "  const desktopSettings = await readDesktopSettings(app.getPath('userData'), defaultChannel)\n",
+    """  const desktopSettings = await readDesktopSettings(app.getPath('userData'), defaultChannel)
   const desktopProxySettings = await readDesktopProxySettings(app.getPath('userData'))
   const mainProxyEnvironment = desktopProxyEnvironment(process.env, desktopProxySettings)
   publishDesktopProxyEnvironment(mainProxyEnvironment)
@@ -299,9 +299,10 @@ end_index = main_text.index("  const openInitialWindow = async", start_index)
 write(main_rel, main_text[:start_index] + main_text[end_index:])
 for old, new in [
     ("  clipboard,\n", ""),
+    ("import { CREDENTIALS_RESET_ARGUMENT, DesktopFatalRecovery, relaunchArguments }", "import { DesktopFatalRecovery, relaunchArguments }"),
     ("import { openWelcomeWindow } from './welcome-window.ts'\n", ""),
     ("import type { WelcomeNotice } from './welcome-api.ts'\n", ""),
-    ("  let pendingWelcomeNotice: WelcomeNotice | undefined\n", ""),
+    ("  let pendingWelcomeNotice: WelcomeNotice | undefined = process.argv.includes(CREDENTIALS_RESET_ARGUMENT) ? 'credentials-reset' : undefined\n", ""),
     ("  let welcomeWindow: BrowserWindow | undefined\n", ""),
     ("const currentDialogWindow = (): BrowserWindow | undefined => welcomeWindow ?? mainWindow", "const currentDialogWindow = (): BrowserWindow | undefined => mainWindow"),
     ("""    if (welcomeWindow !== undefined) {
@@ -312,7 +313,7 @@ for old, new in [
 """, ""),
     ("    const window = welcomeWindow ?? mainWindow", "    const window = mainWindow"),
     ("    if (welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) welcomeWindow.hide()\n", ""),
-    ("      // A quit that started from closing the welcome window destroyed it; a cancelled quit needs it back.\n", ""),
+    ("      // Keep a live Linux welcome window hidden or minimized when a tray quit is cancelled.\n      if (process.platform === 'linux' && welcomeWindow !== undefined && !welcomeWindow.isDestroyed()) return\n", ""),
     ("void showWelcome().catch", "void openInitialWindow().catch"),
     ("  let stopAccount: (() => void) | undefined\n", ""),
     ("        stopAccount?.()\n        stopAccount = undefined\n", ""),
@@ -603,7 +604,7 @@ replace_once(
     "  const { ctx } = await application\n  const canPublish",
     """  const { ctx } = await application
   // Keep a local configuration-free startup report for a UI that booted with an inactive service.
-  // The narrowly scoped workspace migration runs before boot; report any remaining failures here.
+  // RC.1 natively opens workspace v3 and upgrades v2; never downgrade or reset user data.
   try {
     const composition = captureStartupComposition(ctx)
     const states = Object.fromEntries([
@@ -1012,7 +1013,7 @@ replace_once(
 )
 
 
-# ---- Enable mcp-skill-manager 0.10.1 for DSH 0.3.0-rc.5 ----
+# ---- Enable mcp-skill-manager 0.10.1 for DSH 0.4.0-rc.1 ----
 write("apps/desktop-host/src/mcp-skill-manager-unlock.ts", Path(__file__).with_name("mcp_skill_manager_unlock.ts").read_text(encoding="utf-8"))
 
 replace_once(
@@ -1040,22 +1041,22 @@ replace_once(
   const profile = loadProfileDirectory('dsh', projectDir, installAnchor)""",
 )
 
-# ---- RC.5 workspace-v3 downgrade: lossless single-directory conversion with backup ----
-write("apps/desktop-host/src/workspace-v3-to-v2.ts", Path(__file__).with_name("workspace_v3_to_v2.ts").read_text(encoding="utf-8"))
-write("packages/workspace/workspace/tests/workspace-migration.spec.ts", Path(__file__).with_name("workspace_migration.integration.spec.ts").read_text(encoding="utf-8"))
-replace_once(
-    "apps/desktop-host/src/index.ts",
-    "import { createPackageProxy } from './package-proxy.ts'",
-    "import { createPackageProxy } from './package-proxy.ts'\nimport { migrateWorkspaceV3 } from './workspace-v3-to-v2.ts'",
-)
-replace_once(
-    "apps/desktop-host/src/index.ts",
-    "  const sourceEnvironment = loadLayeredEnv('dsh')",
-    """  // Desktop owns the profile lock before launching this host. Its shared DSH home
-  // is two levels above projectDir; the official JSON bundle stores the registry here.
-  const workspaceBackup = migrateWorkspaceV3(join(projectDir, '..', '..', 'storages', 'workspace.json'))
-  if (workspaceBackup !== undefined) console.info('desktop-host: migrated workspace v3 to v2; original backup:', workspaceBackup)
-  const sourceEnvironment = loadLayeredEnv('dsh')""",
-)
-print("Applied macOS no-login + HTTP/HTTPS/SOCKS5 proxy patch, including plugin downloads.")
 
+write("packages/workspace/workspace/tests/workspace-native-json.spec.ts", Path(__file__).with_name("workspace_native.integration.spec.ts").read_text(encoding="utf-8"))
+
+write("packages/llm/llm-pi-ai/tests/custom-provider-catalog.spec.ts", Path(__file__).with_name("provider_catalog.integration.spec.ts").read_text(encoding="utf-8"))
+
+# Command Code's official provider API requires a per-conversation header.
+write("packages/llm/llm-pi-ai/src/command-code-headers.ts", Path(__file__).with_name("command_code_headers.ts").read_text(encoding="utf-8"))
+replace_once(
+    "packages/llm/llm-pi-ai/src/adapter.ts",
+    "import type { PiAiRequestHeaderContext } from './types.ts'",
+    "import type { PiAiRequestHeaderContext } from './types.ts'\nimport { applyCommandCodeSessionHeader } from './command-code-headers.ts'",
+)
+replace_once(
+    "packages/llm/llm-pi-ai/src/adapter.ts",
+    "    const headers = prepare === undefined ? initial : prepare(request, initial)\n    for (const [name, value] of Object.entries(attributionHeaders())) headers.set(name, value)",
+    "    const headers = prepare === undefined ? initial : prepare(request, initial)\n    applyCommandCodeSessionHeader(headers, baseURL, options.sessionId === undefined ? undefined : String(options.sessionId))\n    for (const [name, value] of Object.entries(attributionHeaders())) headers.set(name, value)",
+)
+
+print("Applied RC.1 custom changes")

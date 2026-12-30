@@ -28,14 +28,16 @@ export function patchMcpSkillManagerCompatibility(packageDir: string): void {
 
   try {
     const source = readFileSync(compatibilityPath, 'utf8')
-    const before = "export const testedRuntimeVersions = Object.freeze(['0.2.0-rc.2', '0.2.1-rc.2', '0.2.2-rc.1']);"
-    const after = "export const testedRuntimeVersions = Object.freeze(['0.2.0-rc.2', '0.2.1-rc.2', '0.2.2-rc.1', '0.3.0-rc.5']);"
-    const previous = before.replace("'0.2.2-rc.1']);", "'0.2.2-rc.1', '0.2.3-alpha.3']);")
-    const upgraded = after.replace("'0.2.2-rc.1', '0.3.0-rc.5'", "'0.2.2-rc.1', '0.2.3-alpha.3', '0.3.0-rc.5'")
-    if (!source.includes(after) && !source.includes(upgraded)) {
-      if (source.includes(before)) atomicWrite(compatibilityPath, source.replace(before, after))
-      else if (source.includes(previous)) atomicWrite(compatibilityPath, source.replace(previous, upgraded))
-      else throw new Error('unexpected compatibility.js source shape')
+    const version = '0.4.0-rc.1'
+    // Accept only the known 0.10.1 declaration and known earlier compatibility patches.
+    const declaration = /export const testedRuntimeVersions = Object\.freeze\(\[([^\]\n]*)\]\);/u
+    const match = source.match(declaration)
+    if (match === null) throw new Error('unexpected compatibility.js source shape')
+    const versions = match[1]!.split(',').map(value => value.trim())
+    const known = new Set(["'0.2.0-rc.2'", "'0.2.1-rc.2'", "'0.2.2-rc.1'", "'0.2.3-alpha.3'", "'0.4.0-alpha.1'", "'0.3.0-rc.5'", "'0.4.0-rc.1'"])
+    if (versions.some(value => !known.has(value)) || !versions.includes("'0.2.2-rc.1'")) throw new Error('unexpected compatibility version list')
+    if (!versions.includes(`'${version}'`)) {
+      atomicWrite(compatibilityPath, source.replace(declaration, `export const testedRuntimeVersions = Object.freeze([${[...versions, `'${version}'`].join(', ')}]);`))
     }
 
     // Keep the package-level compatibility declaration aligned as well. This runs
@@ -44,8 +46,8 @@ export function patchMcpSkillManagerCompatibility(packageDir: string): void {
     let manifestChanged = false
     for (const name of ['@deepseek-ai/dsh', '@deepseek-ai/dsh-mcp-client', '@deepseek-ai/dsh-atomic-write']) {
       const range = peers[name]
-      if (typeof range !== 'string' || range.split(' || ').includes('0.3.0-rc.5')) continue
-      peers[name] = `${range} || 0.3.0-rc.5`
+      if (typeof range !== 'string' || range.split(' || ').includes(version)) continue
+      peers[name] = `${range} || ${version}`
       manifestChanged = true
     }
     if (manifestChanged) {
@@ -53,7 +55,7 @@ export function patchMcpSkillManagerCompatibility(packageDir: string): void {
       atomicWrite(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
     }
 
-    console.error('mcp-skill-manager 0.10.1: added DSH 0.3.0-rc.5 to version allowlist (capability checks remain)')
+    console.error('mcp-skill-manager 0.10.1: added DSH 0.4.0-rc.1 to version allowlist (capability checks remain)')
   } catch (error) {
     console.error(`mcp-skill-manager compatibility patch failed: ${String(error)}`)
   }
